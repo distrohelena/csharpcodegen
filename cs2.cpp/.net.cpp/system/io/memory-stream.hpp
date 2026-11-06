@@ -17,6 +17,8 @@ private:
 public:
     // Constructor & Destructor
     MemoryStream();
+    /// <summary>Creates a writable stream initialized from a managed byte array.</summary>
+    explicit MemoryStream(Array<uint8_t>* data);
     MemoryStream(Array<uint8_t>* data, bool writable);
     ~MemoryStream() override = default;
 

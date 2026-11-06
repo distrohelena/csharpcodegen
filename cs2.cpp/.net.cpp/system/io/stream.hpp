@@ -51,6 +51,16 @@ public:
     virtual size_t Position() const = 0;
     virtual void SetPosition(size_t value) = 0;
 
+    /// <summary>Exposes the managed Length property through the polymorphic stream length contract.</summary>
+    virtual int64_t get_Length() const { return static_cast<int64_t>(Length()); }
+    /// <summary>Exposes the managed Position getter through the current concrete stream cursor.</summary>
+    virtual int64_t get_Position() const { return static_cast<int64_t>(Position()); }
+    /// <summary>Exposes the managed Position setter through the concrete stream positioning contract.</summary>
+    virtual void set_Position(int64_t value) {
+        if (value < 0) { he_cpp_raise(ArgumentOutOfRangeException()); return; }
+        SetPosition(static_cast<size_t>(value));
+    }
+
     // Default Implementation for Timeout (Exception-like behavior)
     virtual bool CanTimeout() const { return false; }
 

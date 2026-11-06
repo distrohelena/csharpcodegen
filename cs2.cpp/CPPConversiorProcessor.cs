@@ -4910,8 +4910,10 @@ namespace cs2.cpp {
                 .ToList();
         }
 
+        /// <summary>Lowers property writes through accessors; compound writes capture the receiver and read before evaluating the right operand.</summary>
         bool TryProcessComputedPropertyAssignment(SemanticModel semantic, LayerContext context, AssignmentExpressionSyntax assignment, List<string> lines) {
-            if (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)) {
+            bool compound = !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression);
+            if (assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) {
                 return false;
             }
 
@@ -4925,16 +4927,21 @@ namespace cs2.cpp {
                 return false;
             }
 
+            if (assignment.Left is not IdentifierNameSyntax && assignment.Left is not MemberAccessExpressionSyntax) {
+                return false;
+            }
+            List<string> target = new List<string>();
+            if (compound) { lines.Add("([&]() { "); }
             if (assignment.Left is IdentifierNameSyntax) {
                 if (useSymbolBackedProperty && propertySymbol.IsStatic) {
-                    lines.Add(GetContainingTypeAccessName(context, propertySymbol.ContainingType));
-                    lines.Add("::");
+                    target.Add(GetContainingTypeAccessName(context, propertySymbol.ContainingType));
+                    target.Add("::");
                 } else {
-                    lines.Add("this->");
+                    target.Add("this->");
                 }
             } else if (assignment.Left is MemberAccessExpressionSyntax memberAccess) {
                 int startDepth = context.Class.Count;
-                ExpressionResult receiverResult = ProcessExpression(semantic, context, memberAccess.Expression, lines);
+                ExpressionResult receiverResult = ProcessExpression(semantic, context, memberAccess.Expression, target);
                 context.PopClass(startDepth);
 
                 bool useStaticAccess = receiverResult.VarPath == VariablePath.Static || memberAccess.Expression is BaseExpressionSyntax;
@@ -4958,11 +4965,31 @@ namespace cs2.cpp {
                 if (IsPointerBackedExpressionType(context, semantic, memberAccess.Expression, receiverResult.Type)) {
                     useDirectMemberAccess = false;
                 }
-                AppendMemberAccessSeparator(lines, useStaticAccess, receiverResult.VarPath, useDirectMemberAccess);
+                if (compound && !useStaticAccess) {
+                    lines.Add(useDirectMemberAccess ? "auto&& he_property_receiver = " : "auto he_property_receiver = ");
+                    lines.AddRange(target);
+                    lines.Add("; ");
+                    target.Clear();
+                    target.Add("he_property_receiver");
+                }
+                AppendMemberAccessSeparator(target, useStaticAccess, receiverResult.VarPath, useDirectMemberAccess);
             } else {
                 return false;
             }
 
+            if (compound) {
+                string access = string.Concat(target);
+                string binaryOperator = assignment.OperatorToken.Text[..^1];
+                lines.Add($"auto he_property_value = {access}get_{propertyName}(); ");
+                lines.Add("he_property_value = static_cast<decltype(he_property_value)>(he_property_value ");
+                lines.Add(binaryOperator + " (");
+                int rightDepth = context.Class.Count;
+                ProcessExpression(semantic, context, assignment.Right, lines);
+                context.PopClass(rightDepth);
+                lines.Add($")); {access}set_{propertyName}(he_property_value); return he_property_value; }}())");
+                return true;
+            }
+            lines.AddRange(target);
             lines.Add($"set_{propertyName}(");
             if (TryAppendDelegateMethodGroupAssignmentValue(semantic, context, assignment, lines)) {
             } else {
@@ -8417,6 +8444,18 @@ namespace cs2.cpp {
                 return;
             }
 
+            if (explicitDefaultValue is float || explicitDefaultValue is double) {
+                double numericValue = Convert.ToDouble(explicitDefaultValue, System.Globalization.CultureInfo.InvariantCulture);
+                if (!double.IsFinite(numericValue)) {
+                    string member = double.IsNaN(numericValue) ? "NaN" : numericValue < 0 ? "NegativeInfinity" : "PositiveInfinity";
+                    string primitive = explicitDefaultValue is float ? "float" : "double";
+                    if (!TryGetPrimitiveLimitLiteral(primitive, member, out string literal)) {
+                        throw new InvalidOperationException("A nonfinite optional argument requires a portable numeric literal.");
+                    }
+                    argumentLines.Add(literal);
+                    return;
+                }
+            }
             argumentLines.Add(Convert.ToString(explicitDefaultValue, System.Globalization.CultureInfo.InvariantCulture));
         }
 
@@ -13954,6 +13993,7 @@ namespace cs2.cpp {
             int startDepth = context.DepthClass;
             ExpressionResult result = ProcessExpression(semantic, context, UnwrapRefExpression(expression), operandLines);
             context.PopClass(startDepth);
+            PromoteConditionalReferenceOperand(semantic, context, expression, operandLines);
             bool hasPreparation = result.BeforeLines != null && result.BeforeLines.Count > 0;
             bool hasCleanup = result.AfterLines != null && result.AfterLines.Count > 0;
             if (!hasPreparation && !hasCleanup) {
@@ -13978,6 +14018,27 @@ namespace cs2.cpp {
                 lines.Add(");\n");
             }
             lines.Add("})()");
+        }
+
+        /// <summary>Applies the managed target conversion before C++ combines sibling class pointers in a conditional.</summary>
+        /// <param name="semantic">Original semantic identities for the branch and its converted conditional target.</param>
+        /// <param name="context">Native naming scope used to resolve the common pointer type.</param>
+        /// <param name="expression">Selected branch whose value remains lazily evaluated.</param>
+        /// <param name="operandLines">Branch tokens to wrap without changing preparation or cleanup order.</param>
+        void PromoteConditionalReferenceOperand(SemanticModel semantic, LayerContext context, ExpressionSyntax expression, List<string> operandLines) {
+            if (expression is RefExpressionSyntax || expression.Parent is not ConditionalExpressionSyntax conditional || conditional.Condition == expression) { return; }
+            TypeInfo conditionalType = semantic.GetTypeInfo(conditional);
+            ITypeSymbol targetType = conditionalType.ConvertedType ?? conditionalType.Type;
+            ITypeSymbol sourceType = semantic.GetTypeInfo(expression).Type;
+            if (targetType == null || sourceType == null || !targetType.IsReferenceType || !sourceType.IsReferenceType ||
+                SymbolEqualityComparer.Default.Equals(sourceType, targetType)) { return; }
+            Conversion conversion = semantic.ClassifyConversion(expression, targetType);
+            if (!conversion.IsImplicit || !conversion.IsReference) { return; }
+            ConvertToCPPType(VariableUtil.GetVarType(sourceType), out CPPTypeData sourceData);
+            VariableType nativeType = ConvertToCPPType(VariableUtil.GetVarType(targetType), out CPPTypeData typeData);
+            if (!sourceData.IsPointer || !typeData.IsPointer) { return; }
+            operandLines.Insert(0, $"static_cast<{nativeType.ToCPPString(context.Program)}*>(");
+            operandLines.Add(")");
         }
 
         bool TryProcessNullableConditionalExpression(
@@ -19617,7 +19678,9 @@ namespace cs2.cpp {
                 return true;
             }
 
-            if (accessNode?.Parent is MemberAccessExpressionSyntax memberAccess) {
+            // Only the final member name is written; its receiver chain still evaluates getters.
+            if (accessNode?.Parent is MemberAccessExpressionSyntax memberAccess &&
+                ReferenceEquals(memberAccess.Name, accessNode)) {
                 if (memberAccess.Parent is AssignmentExpressionSyntax memberAssignmentExpression &&
                     ReferenceEquals(memberAssignmentExpression.Left, memberAccess)) {
                         return true;

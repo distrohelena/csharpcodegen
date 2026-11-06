@@ -10650,6 +10650,26 @@ namespace cs2.cpp.tests {
             Assert.DoesNotContain("(*left - *right)->Length()", sourceOutput, StringComparison.Ordinal);
         }
 
+        /// <summary>Optional nonfinite constants retain their floating-point type and use portable runtime literals.</summary>
+        [Fact]
+        public void WriteOutput_WithOptionalNonfiniteDefaults_UsesNumberRuntimeLiterals() {
+            string source = """
+                public class Fixture {
+                    static double Values(double low = double.NegativeInfinity, double high = double.PositiveInfinity,
+                        double invalid = double.NaN, float smallLow = float.NegativeInfinity,
+                        float smallHigh = float.PositiveInfinity, float smallInvalid = float.NaN) { return low; }
+                    public double Run() { return Values(); }
+                }
+                """;
+            ConversionOutput output = RunConversion(source);
+            string generated = File.ReadAllText(Path.Combine(output.OutputPath, "Fixture.cpp"));
+            foreach (string type in new[] { "float", "double" }) {
+                foreach (string value in new[] { "NegativeInfinity", "PositiveInfinity", "NaN" }) {
+                    Assert.Contains($"Number::{value}<{type}>()", generated, StringComparison.Ordinal);
+                }
+            }
+            Assert.DoesNotContain("Values(-Infinity", generated, StringComparison.Ordinal);
+        }
         /// <summary>
         /// Ensures primitive positive-infinity static members lower through the portable number runtime instead of unresolved pseudo-members.
         /// </summary>

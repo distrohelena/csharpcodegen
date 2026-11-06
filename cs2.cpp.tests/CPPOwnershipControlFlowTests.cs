@@ -7,6 +7,54 @@ namespace cs2.cpp.tests;
 /// Verifies conservative ownership state propagation across branches, loops, exits, and captures.
 /// </summary>
 public sealed class CPPOwnershipControlFlowTests {
+    /// <summary>Each loop iteration starts a fresh ownership lifetime even when earlier nested loops join before allocation.</summary>
+    [Fact]
+    public void Analyze_WithReleasedLoopLocalAfterNestedLoops_StartsFreshLifetime() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public static void Run(int count) {
+                for (int band = 0; band < count; band++) {
+                    if (band == 2) { continue; }
+                    for (int index = 0; index < count; index++) {
+                        if (index == 2) { continue; }
+                        Use(index);
+                    }
+                    List<int> strip = new List<int>();
+                    try { for (int vertex = 0; vertex < strip.Count; vertex++) { Use(strip[vertex]); } }
+                    finally { NativeOwnership.Delete(strip); }
+                }
+            }
+            """);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code.StartsWith("CPPOWN", StringComparison.Ordinal));
+    }
+
+    /// <summary>Preserves two live owners across a complete, nonthrowing local permutation in a loop.</summary>
+    [Fact]
+    public void Analyze_WithOwnedBufferSwap_PreservesBothOwners() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public static void Run(int count) {
+                int[] first = new int[2]; int[] second = new int[2];
+                for (int i = 0; i < count; i++) {
+                    int[] temporary = first; first = second; second = temporary;
+                    Use(first.Length + second.Length);
+                }
+            }
+            """);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code.StartsWith("CPPOWN", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.EmissionPlan.Transitions, transition => transition.Kind == CPPOwnershipTransitionKind.Replace);
+    }
+
+    /// <summary>A borrowed operand cannot participate in a permutation of two cleanup owners.</summary>
+    [Fact]
+    public void Analyze_WithBorrowedSwapOperand_RemainsRejected() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public static void Run(int[] second) {
+                int[] first = new int[2];
+                int[] temporary = first; first = second; second = temporary;
+            }
+            """);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN008");
+    }
+
     /// <summary>
     /// Ensures value-type locals produced by borrowed property access never enter native ownership flow.
     /// </summary>

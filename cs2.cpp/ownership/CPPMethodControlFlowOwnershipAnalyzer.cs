@@ -498,6 +498,13 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
                 diagnostics);
         }
 
+        // Re-entering a lexical region starts new local lifetimes. A released value from the
+        // previous loop iteration must not flow into joins before this iteration's declaration.
+        foreach (ControlFlowRegion enteringRegion in branch.EnteringRegions) {
+            foreach (ILocalSymbol local in enteringRegion.Locals) {
+                result.Remove(local);
+            }
+        }
         return result;
     }
 
@@ -1265,6 +1272,15 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
         bool emit,
         ICollection<CPPOwnershipTransition> transitions,
         ICollection<CPPConversionDiagnostic> diagnostics) {
+        // These adjacent pointer assignments cannot throw and only permute two existing cleanup slots.
+        // Their guards capture the slots by reference, so no release, acquisition or disarm is needed.
+        if (assignment.Syntax is AssignmentExpressionSyntax syntax
+            && CPPOwnedLocalSwapPattern.TryMatch(syntax, assignment.SemanticModel, out ILocalSymbol first, out ILocalSymbol second)
+            && state.TryGetValue(first, out CPPLocalOwnershipState firstState) && firstState.IsInitialized
+            && firstState.Ownership == CPPOwnershipKind.Owned && firstState.Lifecycle == CPPOwnershipLifecycle.Live
+            && state.TryGetValue(second, out CPPLocalOwnershipState secondState) && secondState.IsInitialized
+            && secondState.Ownership == CPPOwnershipKind.Owned && secondState.Lifecycle == CPPOwnershipLifecycle.Live) { return; }
+
         state.TryGetValue(local, out CPPLocalOwnershipState currentState);
         currentState ??= CPPLocalOwnershipState.CreateUninitialized();
         if (IsNullOperation(assignment.Value)) {
