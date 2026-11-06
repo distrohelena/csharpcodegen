@@ -694,6 +694,25 @@ public:
     }
 };
 
+/// <summary>Represents text that does not match the format a managed parse method requires.</summary>
+class FormatException : public Exception {
+public:
+    /// <summary>Initializes the exception with its canonical message.</summary>
+    FormatException()
+        : Exception("One of the identified items was in an invalid format.") {
+    }
+
+    /// <summary>Initializes the exception from a literal message.</summary>
+    explicit FormatException(const char* message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "One of the identified items was in an invalid format.")) {
+    }
+
+    /// <summary>Initializes the exception from a managed string message.</summary>
+    explicit FormatException(const HeCppString& message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "One of the identified items was in an invalid format.")) {
+    }
+};
+
 /// <summary>Represents an instance operation attempted through a null managed reference.</summary>
 class NullReferenceException : public Exception {
 public:

@@ -6102,6 +6102,10 @@ namespace cs2.cpp {
                 return new ExpressionResult(true, VariablePath.Unknown, primitiveCompareToType);
             }
 
+            if (TryProcessPrimitiveParseInvocation(semantic, invocationExpression, context, lines, out VariableType primitiveParseType, out List<string> primitiveParseBeforeLines)) {
+                return new ExpressionResult(true, VariablePath.Unknown, primitiveParseType, primitiveParseBeforeLines.Count > 0 ? primitiveParseBeforeLines : null);
+            }
+
             if (TryProcessNativeToStringInvocation(semantic, context, invocationExpression, lines, out VariableType nativeToStringType)) {
                 return new ExpressionResult(true, VariablePath.Unknown, nativeToStringType);
             }
@@ -9926,6 +9930,101 @@ namespace cs2.cpp {
             AppendInvocationArguments(semantic, context, invocationExpression.ArgumentList.Arguments, lines);
             lines.Add(")");
             resultType = VariableUtil.GetVarType("byte[]");
+            return true;
+        }
+
+        /// <summary>
+        /// Lowers <c>int</c>, <c>float</c> and <c>double</c> <c>Parse</c> and <c>TryParse</c> calls to the native Number
+        /// helpers. Native parsing always follows invariant-culture rules, so a format provider is accepted only when it is
+        /// <c>CultureInfo.InvariantCulture</c> or <c>null</c> and is not forwarded; overloads taking <c>NumberStyles</c> or
+        /// spans are rejected explicitly instead of being lowered with different semantics.
+        /// </summary>
+        /// <param name="semantic">Semantic model used to identify the framework method and its parameters.</param>
+        /// <param name="invocation">Candidate invocation.</param>
+        /// <param name="context">Current conversion context.</param>
+        /// <param name="lines">Destination native expression tokens.</param>
+        /// <param name="resultType">Receives the managed result type of the lowered call.</param>
+        /// <param name="beforeLines">Receives declarations for out variables declared inside the call.</param>
+        /// <returns>True when the call was lowered; false for unrelated invocations.</returns>
+        bool TryProcessPrimitiveParseInvocation(
+            SemanticModel semantic,
+            InvocationExpressionSyntax invocation,
+            LayerContext context,
+            List<string> lines,
+            out VariableType resultType,
+            out List<string> beforeLines) {
+            resultType = null;
+            beforeLines = new List<string>();
+            if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess) {
+                return false;
+            }
+
+            string memberName = memberAccess.Name.Identifier.Text;
+            bool isParse = string.Equals(memberName, "Parse", StringComparison.Ordinal);
+            bool isTryParse = string.Equals(memberName, "TryParse", StringComparison.Ordinal);
+            if (!isParse && !isTryParse) {
+                return false;
+            }
+
+            IMethodSymbol method = ResolveInvokedMethodSymbol(semantic, invocation);
+            if (method == null || !method.IsStatic) {
+                return false;
+            }
+
+            SpecialType receiverType = method.ContainingType.SpecialType;
+            if (receiverType != SpecialType.System_Int32 &&
+                receiverType != SpecialType.System_Single &&
+                receiverType != SpecialType.System_Double) {
+                return false;
+            }
+
+            string overloadName = method.ContainingType.Name + "." + memberName;
+            List<ArgumentSyntax> forwardedArguments = new List<ArgumentSyntax>();
+            SeparatedSyntaxList<ArgumentSyntax> arguments = invocation.ArgumentList.Arguments;
+            for (int index = 0; index < arguments.Count; index++) {
+                ArgumentSyntax argument = arguments[index];
+                int parameterIndex = argument.NameColon == null
+                    ? index
+                    : method.Parameters.IndexOf(method.Parameters.FirstOrDefault(parameter => parameter.Name == argument.NameColon.Name.Identifier.Text));
+                if (parameterIndex < 0 || parameterIndex >= method.Parameters.Length) {
+                    throw new NotSupportedException($"Native {overloadName} could not match argument {index} to a parameter.");
+                }
+
+                IParameterSymbol parameter = method.Parameters[parameterIndex];
+                if (parameter.Type.SpecialType == SpecialType.System_String) {
+                    forwardedArguments.Add(argument);
+                } else if (parameter.RefKind == RefKind.Out) {
+                    AddRefOrOutDeclarationBeforeLines(semantic, context, argument.Expression, parameter, beforeLines);
+                    forwardedArguments.Add(argument);
+                } else if (IsFrameworkTypeSymbol(semantic.Compilation, parameter.Type, "System.IFormatProvider")) {
+                    ISymbol provider = semantic.GetSymbolInfo(argument.Expression).Symbol;
+                    bool invariant = provider is IPropertySymbol property && property.IsStatic &&
+                        property.Name == "InvariantCulture" &&
+                        IsFrameworkTypeSymbol(semantic.Compilation, property.ContainingType, "System.Globalization.CultureInfo");
+                    if (!invariant && !argument.Expression.IsKind(SyntaxKind.NullLiteralExpression)) {
+                        throw new NotSupportedException($"Native {overloadName} supports only CultureInfo.InvariantCulture or null as the format provider.");
+                    }
+                } else {
+                    throw new NotSupportedException($"Native {overloadName} does not support the '{parameter.Type.ToDisplayString()}' parameter; use the string overload with an invariant provider.");
+                }
+            }
+
+            RegisterRuntimeRequirement("Number");
+            if (isParse) {
+                string helper = receiverType == SpecialType.System_Double ? "ParseDouble"
+                    : receiverType == SpecialType.System_Single ? "ParseSingle"
+                    : "ParseInt32";
+                lines.Add("Number::" + helper + "(");
+                resultType = VariableUtil.GetVarType(receiverType == SpecialType.System_Double ? "double"
+                    : receiverType == SpecialType.System_Single ? "float"
+                    : "int");
+            } else {
+                lines.Add("Number::TryParse(");
+                resultType = VariableUtil.GetVarType("bool");
+            }
+
+            AppendInvocationArguments(semantic, context, forwardedArguments, lines);
+            lines.Add(")");
             return true;
         }
 
@@ -13863,6 +13962,9 @@ namespace cs2.cpp {
             if (TryProcessSharedPatternConditional(semantic, context, conditional, lines)) {
                 return;
             }
+            if (TryProcessSharedOutDeclarationConditional(semantic, context, conditional, lines)) {
+                return;
+            }
             if (TryProcessNullableConditionalExpression(semantic, context, conditional, lines)) {
                 return;
             }
@@ -13910,6 +14012,52 @@ namespace cs2.cpp {
             } finally {
                 SharedConditionalPatterns = previousPatterns;
             }
+            return true;
+        }
+
+        /// <summary>
+        /// Keeps variables declared by <c>out</c> arguments in a ternary condition (for example
+        /// <c>float.TryParse(text, out float value) ? value : 0</c>) alive through both branches. The condition always runs,
+        /// so its declarations and preparation are emitted once in a shared scope, while each branch stays lazily evaluated.
+        /// </summary>
+        /// <param name="semantic">Semantic model used to lower the condition and branches.</param>
+        /// <param name="context">Active function and lambda capture context.</param>
+        /// <param name="conditional">Conditional whose condition may declare out variables used by its branches.</param>
+        /// <param name="lines">Destination expression tokens.</param>
+        /// <returns>Whether the complete conditional was emitted with a shared out-variable scope.</returns>
+        bool TryProcessSharedOutDeclarationConditional(SemanticModel semantic, LayerContext context, ConditionalExpressionSyntax conditional, List<string> lines) {
+            bool declaresOutVariable = conditional.Condition.DescendantNodesAndSelf()
+                .OfType<DeclarationExpressionSyntax>()
+                .Any(declaration => declaration.Designation is SingleVariableDesignationSyntax &&
+                    declaration.Parent is ArgumentSyntax argument &&
+                    argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword));
+            if (!declaresOutVariable) {
+                return false;
+            }
+
+            List<string> conditionLines = new List<string>();
+            int startDepth = context.DepthClass;
+            ExpressionResult conditionResult = ProcessExpression(semantic, context, conditional.Condition, conditionLines);
+            context.PopClass(startDepth);
+            bool preservesReference = conditional.WhenTrue is RefExpressionSyntax || conditional.WhenFalse is RefExpressionSyntax;
+            string conditionName = CreateTemporaryName("__conditional_condition");
+            lines.Add($"({GetObjectConstructionLambdaCaptureList(context)}(){(preservesReference ? " -> decltype(auto)" : string.Empty)} {{\n");
+            if (conditionResult.BeforeLines != null) {
+                lines.AddRange(conditionResult.BeforeLines);
+            }
+
+            lines.Add($"const bool {conditionName} = (");
+            lines.AddRange(conditionLines);
+            lines.Add(");\n");
+            if (conditionResult.AfterLines != null) {
+                lines.AddRange(conditionResult.AfterLines);
+            }
+
+            lines.Add($"return ({conditionName} ? ");
+            AppendConditionalOperand(semantic, context, conditional.WhenTrue, lines);
+            lines.Add(" : ");
+            AppendConditionalOperand(semantic, context, conditional.WhenFalse, lines);
+            lines.Add(");\n})()");
             return true;
         }
 
@@ -16885,7 +17033,8 @@ namespace cs2.cpp {
                 string.Equals(typeName, "System.IO.InvalidDataException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.FileNotFoundException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.DirectoryNotFoundException", StringComparison.Ordinal) ||
-                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal);
+                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.FormatException", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -16925,6 +17074,8 @@ namespace cs2.cpp {
                 nativeTypeName = "DirectoryNotFoundException";
             } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.NotSupportedException")) {
                 nativeTypeName = "NotSupportedException";
+            } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.FormatException")) {
+                nativeTypeName = "FormatException";
             }
 
             return nativeTypeName.Length > 0;
