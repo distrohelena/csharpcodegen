@@ -4636,7 +4636,8 @@ namespace cs2.cpp {
                 string.Equals(typeName, "System.IO.InvalidDataException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.FileNotFoundException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.DirectoryNotFoundException", StringComparison.Ordinal) ||
-                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal);
+                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.FormatException", StringComparison.Ordinal);
         }
     }
 }

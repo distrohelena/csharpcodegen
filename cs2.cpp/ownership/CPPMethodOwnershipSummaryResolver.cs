@@ -692,6 +692,16 @@ public sealed class CPPMethodOwnershipSummaryResolver {
                 if (inferredParameter == CPPParameterOwnershipKind.Unknown) {
                     continue;
                 }
+                // Unsupported backend bodies never complete successfully. They cannot contradict a
+                // retained-borrow contract that is fulfilled by a platform override on normal return.
+                if (declaredParameter == CPPParameterOwnershipKind.RetainsBorrow &&
+                    inferredParameter == CPPParameterOwnershipKind.NoEscape &&
+                    declaration is MethodDeclarationSyntax unsupported &&
+                    (unsupported.ExpressionBody?.Expression is ThrowExpressionSyntax ||
+                     (unsupported.Body != null && unsupported.Body.Statements.Count == 1 &&
+                      unsupported.Body.Statements[0] is ThrowStatementSyntax))) {
+                    continue;
+                }
                 if (declaredParameter == CPPParameterOwnershipKind.TakesOwnership &&
                     inferredParameter == CPPParameterOwnershipKind.EscapesWithReturn) {
                     continue;

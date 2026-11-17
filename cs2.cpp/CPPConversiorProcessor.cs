@@ -899,7 +899,7 @@ namespace cs2.cpp {
             lines.Add($"auto {guardName} = he_cpp_make_scope_exit([&]() {{\n");
             lines.Add($"if ({plan.OwnershipFlagName}) {{\n");
             lines.Add("delete ");
-            lines.Add(plan.LocalName);
+            lines.Add(CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName));
             lines.Add(";\n}\n});\n");
         }
 
@@ -2444,11 +2444,11 @@ namespace cs2.cpp {
                 }
 
                 lines.Add($"if ({plan.OwnershipFlagName}) {{\n");
-                lines.Add($"delete {plan.LocalName};\n");
+                lines.Add($"delete {CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)};\n");
                 lines.Add("}\n");
-                lines.Add($"{plan.LocalName} = nullptr;\n");
+                lines.Add($"{CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)} = nullptr;\n");
                 lines.Add($"{plan.OwnershipFlagName} = false;\n");
-                lines.Add($"return {plan.LocalName};\n");
+                lines.Add($"return {CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)};\n");
                 lines.Add("})()");
                 return true;
             }
@@ -2469,11 +2469,11 @@ namespace cs2.cpp {
                 lines.AddRange(replacementResult.AfterLines);
             }
             lines.Add($"if ({plan.OwnershipFlagName}) {{\n");
-            lines.Add($"delete {plan.LocalName};\n");
+            lines.Add($"delete {CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)};\n");
             lines.Add("}\n");
-            lines.Add($"{plan.LocalName} = {replacementName};\n");
+            lines.Add($"{CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)} = {replacementName};\n");
             lines.Add($"{plan.OwnershipFlagName} = true;\n");
-            lines.Add($"return {plan.LocalName};\n");
+            lines.Add($"return {CPPIdentifierSanitizer.SanitizeIdentifier(plan.LocalName)};\n");
             lines.Add("})()");
             return true;
         }
@@ -6050,6 +6050,10 @@ namespace cs2.cpp {
                 return ownedInsertionResult;
             }
 
+            if (TryProcessInvariantDoubleTryParseInvocation(semantic, context, invocationExpression, lines, out ExpressionResult doubleParseResult)) {
+                return doubleParseResult;
+            }
+
             if (TryProcessEncodingInvocation(semantic, context, invocationExpression, lines, out VariableType encodingInvocationType)) {
                 return new ExpressionResult(true, VariablePath.Unknown, encodingInvocationType);
             }
@@ -7667,7 +7671,8 @@ namespace cs2.cpp {
 
             string methodName = encodingMethodIdentifier.Identifier.Text;
             if (!string.Equals(methodName, "GetBytes", StringComparison.Ordinal) &&
-                !string.Equals(methodName, "GetString", StringComparison.Ordinal)) {
+                !string.Equals(methodName, "GetString", StringComparison.Ordinal) &&
+                !string.Equals(methodName, "GetByteCount", StringComparison.Ordinal)) {
                 return false;
             }
 
@@ -7686,7 +7691,7 @@ namespace cs2.cpp {
             } else {
                 resultType = string.Equals(methodName, "GetBytes", StringComparison.Ordinal)
                     ? VariableUtil.GetVarType("byte[]")
-                    : VariableUtil.GetVarType("string");
+                    : VariableUtil.GetVarType(methodName == "GetByteCount" ? "int" : "string");
             }
 
             return true;
@@ -10025,6 +10030,68 @@ namespace cs2.cpp {
 
             AppendInvocationArguments(semantic, context, forwardedArguments, lines);
             lines.Add(")");
+            return true;
+        }
+
+        /// <summary>Routes the exact invariant Double.TryParse overload to a fixed IEEE64 runtime helper while preserving normal out declarations.</summary>
+        /// <param name="semantic">Original semantic identities for the primitive overload, style and culture provider.</param>
+        /// <param name="context">Active conversion scope used to lower source and destination expressions.</param>
+        /// <param name="invocation">Managed numeric parsing invocation under consideration.</param>
+        /// <param name="lines">Destination native expression tokens.</param>
+        /// <param name="result">Boolean result and any argument preparation statements.</param>
+        /// <returns>True when the invariant four-argument Double overload was lowered.</returns>
+        bool TryProcessInvariantDoubleTryParseInvocation(SemanticModel semantic, LayerContext context,
+            InvocationExpressionSyntax invocation, List<string> lines, out ExpressionResult result) {
+            result = new ExpressionResult(false);
+            IMethodSymbol method = ResolveInvokedMethodSymbol(semantic, invocation);
+            if (method?.ContainingType.SpecialType != SpecialType.System_Double ||
+                method.Name != "TryParse" || !method.IsStatic || method.Parameters.Length != 4 ||
+                method.Parameters[0].Type.SpecialType != SpecialType.System_String ||
+                !IsFrameworkTypeSymbol(semantic.Compilation, method.Parameters[1].Type, "System.Globalization.NumberStyles")) {
+                return false;
+            }
+
+            ArgumentSyntax[] arguments = AlignInvocationArguments(invocation.ArgumentList.Arguments, method.Parameters);
+            Optional<object> style = semantic.GetConstantValue(arguments[1].Expression);
+            ISymbol provider = semantic.GetSymbolInfo(arguments[2].Expression).Symbol;
+            bool invariant = provider is IPropertySymbol property && property.IsStatic && property.Name == "InvariantCulture" &&
+                IsFrameworkTypeSymbol(semantic.Compilation, property.ContainingType, "System.Globalization.CultureInfo");
+            if (!style.HasValue || Convert.ToInt32(style.Value, System.Globalization.CultureInfo.InvariantCulture) !=
+                    (int)System.Globalization.NumberStyles.Float || !invariant) {
+                throw new NotSupportedException("Native Double.TryParse requires NumberStyles.Float and CultureInfo.InvariantCulture.");
+            }
+
+            List<string> beforeLines = new();
+            Dictionary<int, List<string>> argumentTokens = new();
+            foreach (ArgumentSyntax argument in invocation.ArgumentList.Arguments) {
+                int parameterIndex = Array.IndexOf(arguments, argument);
+                if (parameterIndex != 0 && parameterIndex != 3) {
+                    continue;
+                }
+
+                int depth = context.DepthClass;
+                List<string> expressionLines = new();
+                ExpressionResult argumentResult = ProcessExpression(semantic, context, argument.Expression, expressionLines);
+                context.PopClass(depth);
+                if (argumentResult.BeforeLines != null) {
+                    beforeLines.AddRange(argumentResult.BeforeLines);
+                }
+                List<string> loweredArgument = new();
+                AppendInvocationArgument(semantic, context, argument.Expression, expressionLines,
+                    method.Parameters[parameterIndex], method, beforeLines, loweredArgument);
+                if (parameterIndex == 3) {
+                    AddRefOrOutDeclarationBeforeLines(semantic, context, argument.Expression, method.Parameters[parameterIndex], beforeLines);
+                }
+                argumentTokens.Add(parameterIndex, loweredArgument);
+            }
+
+            RegisterRuntimeRequirement("Number");
+            lines.Add("Number::TryParseInvariantDouble(");
+            lines.AddRange(argumentTokens[0]);
+            lines.Add(", ");
+            lines.AddRange(argumentTokens[3]);
+            lines.Add(")");
+            result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType("bool"), beforeLines);
             return true;
         }
 
@@ -16411,7 +16478,7 @@ namespace cs2.cpp {
                 return !string.IsNullOrWhiteSpace(delegateWrapperTypeName);
             }
 
-            if (!namedTypeSymbol.IsGenericType) {
+            if (!namedTypeSymbol.IsGenericType && !IsActionTypeSymbol(namedTypeSymbol)) {
                 return false;
             }
 

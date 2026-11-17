@@ -30,6 +30,7 @@ public sealed class CPPIntrinsicOwnershipCatalog {
                    IsMethod(method, "System.Text.Encoding", "GetBytes") ||
                    IsMethod(method, "System.Security.Cryptography.SHA256", "HashData") ||
                    IsMethod(method, "System.IO.MemoryStream", "ToArray") ||
+                   IsMethod(method, "System.IO.BinaryReader", "ReadBytes") ||
                    IsMethod(method, "System.IO.File", "OpenRead") ||
                    IsMethod(method, "System.String", "Split") ||
                    IsMethod(method, "System.String", "ToCharArray")) {
@@ -68,7 +69,13 @@ public sealed class CPPIntrinsicOwnershipCatalog {
         }
 
         IMethodSymbol method = parameter.ContainingSymbol as IMethodSymbol;
-        if (IsOwnershipTransferringCollectionInsertion(method)) {
+        if ((IsMethod(method, "System.IO.BinaryWriter", ".ctor") || IsMethod(method, "System.IO.BinaryReader", ".ctor")) && parameter.Type.ToDisplayString() == "System.IO.Stream") {
+            ownership = CPPParameterOwnershipKind.RetainsBorrow;
+            return true;
+        } else if (IsMethod(method, "System.IO.BinaryWriter", "Write")) {
+            ownership = CPPParameterOwnershipKind.NoEscape;
+            return true;
+        } else if (IsOwnershipTransferringCollectionInsertion(method)) {
             ownership = CPPParameterOwnershipKind.TakesOwnership;
             return true;
         } else if (IsMethod(method, "System.Array", "Copy") ||
@@ -77,6 +84,7 @@ public sealed class CPPIntrinsicOwnershipCatalog {
             IsMethod(method, "System.Security.Cryptography.SHA256", "HashData") ||
             IsMethodOrOverride(method, "System.IO.Stream", "CopyTo") ||
             IsMethodOrOverride(method, "System.IO.Stream", "Write") ||
+            IsMethodOrOverride(method, "System.IO.Stream", "Read") ||
             IsMethod(method, "System.String", "Join") ||
             IsMethod(method, "System.String", "Split")) {
             ownership = CPPParameterOwnershipKind.NoEscape;

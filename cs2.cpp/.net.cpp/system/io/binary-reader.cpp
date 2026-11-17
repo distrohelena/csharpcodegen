@@ -4,6 +4,7 @@
 #include "../../runtime/native_exceptions.hpp"
 #include "../../runtime/native_endian.hpp"
 #include "../../runtime/native_memory_ops.hpp"
+#include "../../runtime/finally.hpp"
 
 BinaryReader::BinaryReader(Stream& s, bool isLittleEndian)
     : stream(s), littleEndian(isLittleEndian) {
@@ -88,4 +89,24 @@ char* BinaryReader::ReadString() {
 
 void BinaryReader::Close() {
     stream.Close();
+}
+
+Array<uint8_t>* BinaryReader::ReadBytes(int32_t count) {
+    if (count < 0) { return he_cpp_raise_value<Array<uint8_t>*>(ArgumentOutOfRangeException()); }
+    Array<uint8_t>* result = new Array<uint8_t>(count);
+    int32_t total = 0;
+    auto cleanup = he_cpp_make_scope_exit([&]() { delete result; });
+    {
+        while (total < count) {
+            size_t read = stream.Read(result->Data, static_cast<size_t>(total), static_cast<size_t>(count - total));
+            if (read == 0) { break; }
+            total += static_cast<int32_t>(read);
+        }
+        if (total != count) {
+            Array<uint8_t>* shortened = new Array<uint8_t>(total);
+            if (total > 0) { he_cpp_memory::Copy(shortened->Data, result->Data, static_cast<size_t>(total)); }
+            return shortened;
+        }
+        Array<uint8_t>* complete = result; result = nullptr; return complete;
+    }
 }

@@ -1284,6 +1284,25 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
         state.TryGetValue(local, out CPPLocalOwnershipState currentState);
         currentState ??= CPPLocalOwnershipState.CreateUninitialized();
         if (IsNullOperation(assignment.Value)) {
+            // An explicit owned-return handoff keeps the allocation reachable through the adjacent
+            // unchanged alias. Clearing its old slot transfers cleanup; it must not destroy the value.
+            if (currentState.IsInitialized
+                && currentState.Ownership == CPPOwnershipKind.Owned
+                && currentState.Lifecycle == CPPOwnershipLifecycle.Live
+                && ResolveSummary(method, summaries)?.ReturnOwnership == CPPOwnershipKind.Owned
+                && assignment.Syntax is AssignmentExpressionSyntax handoffSyntax
+                && CPPOwnedLocalReturnAliasPattern.TryMatch(handoffSyntax, assignment.SemanticModel,
+                    out ILocalSymbol handoffOwner, out _)
+                && SymbolEqualityComparer.Default.Equals(local, handoffOwner)) {
+                // The old slot now contains null, so explicit finally cleanup is valid and harmless.
+                state[local] = CPPLocalOwnershipState.CreateUninitialized();
+                if (emit) {
+                    AddTransition(transitions, new CPPOwnershipTransition(assignment.Syntax,
+                        declarations[local], CPPOwnershipTransitionKind.Transfer,
+                        CPPOwnershipKind.Owned, CPPOwnershipLifecycle.Transferred));
+                }
+                return;
+            }
             if (currentState.IsInitialized &&
                 currentState.Ownership == CPPOwnershipKind.Owned &&
                 currentState.Lifecycle == CPPOwnershipLifecycle.Live &&

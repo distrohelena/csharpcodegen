@@ -236,6 +236,8 @@ public:
         return Message.c_str();
     }
 #endif
+    /// <summary>Exposes the selected native message through the managed Exception.Message accessor.</summary>
+    HeCppString get_Message() const { return HeCppString(what()); }
 };
 
 /// <summary>
