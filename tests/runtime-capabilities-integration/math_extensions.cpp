@@ -11,7 +11,7 @@ int main(int argc, char**) {
     if (argc > 1) {
 #if HE_CPP_USE_EXCEPTIONS
         try { Math::Sign(std::numeric_limits<double>::quiet_NaN()); }
-        catch (const ArithmeticException&) { return 73; }
+        catch (const ArithmeticException* exception) { delete exception; return 73; }
         return 20;
 #else
         Math::Sign(std::numeric_limits<double>::quiet_NaN());

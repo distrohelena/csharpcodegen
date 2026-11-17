@@ -16,7 +16,8 @@ int main() {
         FileStream unsupportedPath("content.bin", FileMode::Open);
         return 2;
     }
-    catch (const std::exception&) {
+    catch (const Exception* exception) {
+        delete exception;
         return 0;
     }
 }

@@ -67,7 +67,8 @@ int main(int argc,char** argv) {
         if(stream.Read(bytes,2,2)!=2 || bytes[2]!=0 || bytes[3]!=1 || stream.Position()!=2) return 12;
         // A buffered scan must not turn every scalar into a native seek/query request.
         if(operations>64) {std::cerr<<"Sequential scalar reads repeatedly repositioned the native file.\n";return 13;}
-    } catch(const std::exception& error) {std::cerr<<error.what()<<"\n";return 14;}
+    } catch(const Exception* error) {std::cerr<<error->what()<<"\n";delete error;return 14;}
+      catch(const std::exception& error) {std::cerr<<error.what()<<"\n";return 14;}
     std::cout<<"FileStream sequential-read, positioning, read/write direction, flush, resize and EOF checks passed.\n";
     return 0;
 }

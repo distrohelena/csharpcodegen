@@ -228,14 +228,21 @@ inline const char* ExceptionMessage(const TException& exception) {
     }
 }
 /// <summary>
-/// Raises one runtime exception or routes it to the configured non-returning failure hook.
+/// Raises an owned exception pointer, or routes fatal-only profiles to their unchanged non-returning failure hook.
 /// </summary>
 /// <typeparam name="TException">Exception value type raised by the runtime operation.</typeparam>
-/// <param name="exception">Exception value carrying the managed failure message.</param>
+/// <param name="exception">Value copied into a new typed exception allocation, or an existing pointer transferred unchanged.</param>
+/// <remarks>With exceptions enabled, a consuming handler must delete the pointer; a rethrowing handler preserves it for the next owner.</remarks>
 template <typename TException>
 [[noreturn]] inline void Raise(const TException& exception) {
 #if HE_CPP_USE_EXCEPTIONS
-    throw exception;
+    // Generated managed catches receive owning pointers. Existing pointers transfer
+    // unchanged; values acquire independent storage without slicing their static type.
+    if constexpr (std::is_pointer_v<TException>) {
+        throw exception;
+    } else {
+        throw new TException(exception);
+    }
 #else
 #if defined(HE_CPP_RUNTIME_PROVIDER_HEADER)
     he_cpp_custom::Fail(ExceptionMessage(exception));
@@ -248,10 +255,11 @@ template <typename TException>
 }
 
 /// <summary>
-/// Raises one runtime exception using C++ exceptions or the configured fatal provider hook.
+/// Raises an owned typed pointer using C++ exceptions, or invokes the unchanged fatal provider hook.
 /// </summary>
 /// <typeparam name="TException">Exception value type raised by the runtime operation.</typeparam>
-/// <param name="exception">Exception value carrying the managed failure message.</param>
+/// <param name="exception">Value copied into a new typed exception allocation, or an existing pointer transferred unchanged.</param>
+/// <remarks>With exceptions enabled, a consuming handler must delete the pointer; a rethrowing handler preserves it for the next owner.</remarks>
 template <typename TException>
 [[noreturn]] inline void he_cpp_raise(const TException& exception) {
     he_cpp_runtime_detail::Raise(exception);
@@ -262,7 +270,8 @@ template <typename TException>
 /// </summary>
 /// <typeparam name="TResult">Result type of the surrounding value-returning function.</typeparam>
 /// <typeparam name="TException">Exception value type raised by the runtime operation.</typeparam>
-/// <param name="exception">Exception value carrying the managed failure message.</param>
+/// <param name="exception">Value copied into owned typed storage, or an existing exception pointer passed through without cloning.</param>
+/// <remarks>A consuming catch deletes the pointer; rethrow transfers cleanup to the next handler. Fatal-only behavior is unchanged.</remarks>
 template <typename TResult, typename TException>
 [[noreturn]] inline TResult he_cpp_raise_value(const TException& exception) {
     he_cpp_runtime_detail::Raise(exception);

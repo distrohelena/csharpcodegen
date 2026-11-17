@@ -140,8 +140,10 @@ int main(int argc, char**) {
 #if HE_CPP_USE_EXCEPTIONS
         try {
             he_cpp_raise(ArgumentException("expected runtime failure"));
-        } catch (const ArgumentException& failure) {
-            return HeCppString(failure.what()) == "expected runtime failure" ? 73 : 13;
+        } catch (const ArgumentException* failure) {
+            const bool expected = HeCppString(failure->what()) == "expected runtime failure";
+            delete failure;
+            return expected ? 73 : 13;
         }
 #else
         if (argc > 2) {

@@ -94,10 +94,10 @@ public sealed class CPPPrimitiveParseExecutionTests {
             };
             for (const char* input : inputs) {
                 std::cout << "[" << input << "]";
-                try { std::cout << " pd="; emitDouble(ParseFixture::ParseDouble(input)); } catch (const FormatException&) { std::cout << "FormatException"; }
-                try { std::cout << " pn="; emitDouble(ParseFixture::ParseDoubleWithoutProvider(input)); } catch (const FormatException&) { std::cout << "FormatException"; }
-                try { std::cout << " pf="; emitFloat(ParseFixture::ParseFloat(input)); } catch (const FormatException&) { std::cout << "FormatException"; }
-                try { std::cout << " pi=" << ParseFixture::ParseInt(input); } catch (const FormatException&) { std::cout << "FormatException"; } catch (const OverflowException&) { std::cout << "OverflowException"; }
+                try { std::cout << " pd="; emitDouble(ParseFixture::ParseDouble(input)); } catch (const FormatException* exception) { std::cout << "FormatException"; delete exception; }
+                try { std::cout << " pn="; emitDouble(ParseFixture::ParseDoubleWithoutProvider(input)); } catch (const FormatException* exception) { std::cout << "FormatException"; delete exception; }
+                try { std::cout << " pf="; emitFloat(ParseFixture::ParseFloat(input)); } catch (const FormatException* exception) { std::cout << "FormatException"; delete exception; }
+                try { std::cout << " pi=" << ParseFixture::ParseInt(input); } catch (const FormatException* exception) { std::cout << "FormatException"; delete exception; } catch (const OverflowException* exception) { std::cout << "OverflowException"; delete exception; }
                 std::cout << " td="; emitDouble(ParseFixture::TryParseDouble(input));
                 std::cout << " tp="; emitDouble(ParseFixture::TryParseDoubleWithProvider(input));
                 std::cout << " tf="; emitFloat(ParseFixture::TryParseFloat(input));

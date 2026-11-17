@@ -125,15 +125,15 @@ public sealed class CPPUnicodeStringTests {
             if (UnicodeFixture::ConstructSlice(&characters, 1, 3) != HeCppString(u"\u6F22\U0001F600")) return 18;
             if (UnicodeFixture::ConstructSliceNamed(&characters, 1, 3) != HeCppString(u"\u6F22\U0001F600")) return 19;
             if (!UnicodeFixture::RepeatOrder() || UnicodeFixture::Surrogate() != 0xD800) return 20;
-            try { UnicodeFixture::Repeat(0x0100, -1); return 21; } catch (const ArgumentOutOfRangeException&) {}
+            try { UnicodeFixture::Repeat(0x0100, -1); return 21; } catch (const ArgumentOutOfRangeException* exception) { delete exception; }
             if (UnicodeFixture::Construct(nullptr) != HeCppString("")) return 22;
-            try { UnicodeFixture::ConstructSlice(nullptr, 0, 0); return 23; } catch (const ArgumentNullException&) {}
+            try { UnicodeFixture::ConstructSlice(nullptr, 0, 0); return 23; } catch (const ArgumentNullException* exception) { delete exception; }
             const int arraysBeforeInlineConstruction = UnicodeOutstandingArrays;
             { auto copied = UnicodeFixture::InlineArray(); if (copied != HeCppString(u"\u0100\u6F22")) return 24; }
             if (UnicodeOutstandingArrays != arraysBeforeInlineConstruction) return 25;
             { auto copied = UnicodeFixture::InlineSlice(1, 1); if (copied != HeCppString(u"\u6F22")) return 26; }
             if (UnicodeOutstandingArrays != arraysBeforeInlineConstruction) return 27;
-            try { UnicodeFixture::InlineSlice(3, 1); return 28; } catch (const ArgumentOutOfRangeException&) {}
+            try { UnicodeFixture::InlineSlice(3, 1); return 28; } catch (const ArgumentOutOfRangeException* exception) { delete exception; }
             if (UnicodeOutstandingArrays != arraysBeforeInlineConstruction) return 29;
             """, """
             #include <cstdlib>

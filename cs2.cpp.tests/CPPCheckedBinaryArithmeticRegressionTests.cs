@@ -71,7 +71,7 @@ public sealed class CPPCheckedBinaryArithmeticRegressionTests {
             #include <cmath>
             template<typename TException, typename TCall> void Expect(TCall call) {
                 bool caught = false;
-                try { call(); } catch (const TException&) { caught = true; }
+                try { call(); } catch (const TException* exception) { caught = true; delete exception; }
                 assert(caught);
             }
             int main() {

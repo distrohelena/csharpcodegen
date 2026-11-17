@@ -82,10 +82,10 @@ class FileStreamAccessTests {
             FileStream stream(path.c_str(), FileMode::Open, FileAccess::Read, FileShare::ReadWrite);
             Require(stream.CanRead() && !stream.CanWrite(), "Read-only capabilities permit writing.");
             bool rejected = false;
-            try { stream.WriteByte(1); } catch (const std::exception&) { rejected = true; }
+            try { stream.WriteByte(1); } catch (const Exception* exception) { rejected = true; delete exception; }
             Require(rejected, "Read-only Write must throw before stdio.");
             rejected = false;
-            try { stream.SetLength(0); } catch (const std::exception&) { rejected = true; }
+            try { stream.SetLength(0); } catch (const Exception* exception) { rejected = true; delete exception; }
             Require(rejected, "Read-only SetLength must throw before stdio.");
         }
         Original(path);
@@ -98,7 +98,7 @@ class FileStreamAccessTests {
             FileStream stream(path.c_str(), FileMode::Open, FileAccess::Write, FileShare::ReadWrite);
             Require(!stream.CanRead() && stream.CanWrite(), "Write-only capabilities permit reading.");
             bool rejected = false;
-            try { stream.ReadByte(); } catch (const std::exception&) { rejected = true; }
+            try { stream.ReadByte(); } catch (const Exception* exception) { rejected = true; delete exception; }
             Require(rejected, "Write-only Read must throw before stdio.");
             stream.Seek(15, SeekOrigin::Begin); stream.WriteByte(static_cast<uint8_t>(15 ^ 0xa5)); stream.Flush();
         }
@@ -110,7 +110,7 @@ class FileStreamAccessTests {
         const std::string missing = path + ".missing"; std::remove(missing.c_str());
         bool rejected = false;
         try { FileStream stream(missing.c_str(), FileMode::Open, FileAccess::ReadWrite, FileShare::ReadWrite); }
-        catch (const std::exception&) { rejected = true; }
+        catch (const Exception* exception) { rejected = true; delete exception; }
         std::FILE* created = std::fopen(missing.c_str(), "rb");
         const bool absent = created == nullptr;
         if (created != nullptr) { std::fclose(created); std::remove(missing.c_str()); }
@@ -123,21 +123,21 @@ class FileStreamAccessTests {
         for (FileMode mode : modes) {
             Seed(path); bool rejected = false;
             try { FileStream stream(path.c_str(), mode, FileAccess::Read, FileShare::ReadWrite); }
-            catch (const std::exception&) { rejected = true; }
+            catch (const Exception* exception) { rejected = true; delete exception; }
             Require(rejected, "Invalid read-only mode combination was accepted."); Original(path);
         }
         Seed(path); bool rejected = false;
         try { FileStream stream(path.c_str(), FileMode::Create, static_cast<FileAccess>(255), FileShare::ReadWrite); }
-        catch (const std::exception&) { rejected = true; }
+        catch (const Exception* exception) { rejected = true; delete exception; }
         Require(rejected, "Invalid FileAccess value was accepted."); Original(path);
         rejected = false;
         try { FileStream stream(path.c_str(), FileMode::Append, FileAccess::ReadWrite, FileShare::ReadWrite); }
-        catch (const std::exception&) { rejected = true; }
+        catch (const Exception* exception) { rejected = true; delete exception; }
         Require(rejected, "Append ReadWrite must be rejected before opening."); Original(path);
         const std::string absent = path + ".invalid-create-new"; std::remove(absent.c_str());
         rejected = false;
         try { FileStream stream(absent.c_str(), FileMode::CreateNew, FileAccess::Read, FileShare::ReadWrite); }
-        catch (const std::exception&) { rejected = true; }
+        catch (const Exception* exception) { rejected = true; delete exception; }
         std::FILE* created = std::fopen(absent.c_str(), "rb"); const bool missing = created == nullptr;
         if (created != nullptr) { std::fclose(created); std::remove(absent.c_str()); }
         Require(rejected && missing, "Invalid CreateNew Read created an absent file.");
@@ -200,6 +200,8 @@ int main(int argc, char** argv) {
     try {
         FileStreamAccessTests::Run(path, argc == 3 ? argv[2] : "all"); std::remove(path.c_str());
         std::cout << "Native hosted FileStream access, ordered shared writes and existing-file preservation passed.\n"; return 0;
+    } catch (const Exception* error) {
+        std::remove(path.c_str()); std::cerr << error->what() << '\n'; delete error; return 1;
     } catch (const std::exception& error) {
         std::remove(path.c_str()); std::cerr << error.what() << '\n'; return 1;
     }

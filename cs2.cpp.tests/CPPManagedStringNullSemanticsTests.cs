@@ -235,14 +235,13 @@ public sealed class CPPManagedStringNullSemanticsTests {
             if (result == 0) {
                 bool caught = false;
                 try { ManagedStringNullFixture::ReadNullLength(); }
-                catch (const NullReferenceException&) { caught = true; }
+                catch (const NullReferenceException* exception) { caught = true; delete exception; }
                 if (!caught) result = 41;
             }
             if (result == 0) {
                 ManagedStringNullFixture::Trace = 0;
                 bool caught = false;
                 try { ManagedStringNullFixture::ThrowCoalesce(); }
-                catch (const InvalidOperationException&) { caught = true; }
                 catch (const InvalidOperationException* exception) { caught = true; delete exception; }
                 if (!caught || ManagedStringNullFixture::Trace != 1) result = 42;
             }

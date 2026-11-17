@@ -69,7 +69,7 @@ public class CPPStringReplaceTests {
                 assert(instance.DisplayName == "Xbox Linear A8R8G8B8");
                 bool invalid = false;
                 try { StringReplaceFixture::Transform("input", "", "x"); }
-                catch (const ArgumentException&) { invalid = true; }
+                catch (const ArgumentException* exception) { invalid = true; delete exception; }
                 assert(invalid);
             }
             """);

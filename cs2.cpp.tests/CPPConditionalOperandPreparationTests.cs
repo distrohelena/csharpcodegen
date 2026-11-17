@@ -71,7 +71,7 @@ public sealed class CPPConditionalOperandPreparationTests {
                 ConditionalFixture::Trace = 0;
                 bool overflow = false;
                 try { ConditionalFixture::Select(true, std::numeric_limits<int32_t>::max()); }
-                catch (const OverflowException&) { overflow = true; }
+                catch (const OverflowException* exception) { overflow = true; delete exception; }
                 assert(overflow && ConditionalFixture::Trace == 123);
                 ConditionalFixture::Trace = 0;
                 assert(ConditionalFixture::Assign(false, std::numeric_limits<int32_t>::max()) == 30 && ConditionalFixture::Trace == 45);

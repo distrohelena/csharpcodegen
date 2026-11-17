@@ -36,7 +36,7 @@ public sealed class CPPFileDescriptorCapabilityCompilationTests {
         CPPGeneratedProgramResult result = new CPPGeneratedProgramRunner(output.OutputPath).Run($$"""
             bool rejected = false;
             try { delete FileDescriptorFixture::OpenRead(R"fixture({{sourcePath}})fixture"); }
-            catch (const NotSupportedException&) { rejected = true; }
+            catch (const NotSupportedException* exception) { rejected = true; delete exception; }
             if (!rejected) return 1;
             """);
 
@@ -105,10 +105,10 @@ public sealed class CPPFileDescriptorCapabilityCompilationTests {
                 if (stream->Read(bytes, 0, 1) != 1 || bytes[0] != 33) return 21;
 
                 bool rejected = false;
-                try { stream->Write(bytes, 0, 1); } catch (const NotSupportedException&) { rejected = true; }
+                try { stream->Write(bytes, 0, 1); } catch (const NotSupportedException* exception) { rejected = true; delete exception; }
                 if (!rejected) return 22;
                 rejected = false;
-                try { stream->SetLength(0); } catch (const NotSupportedException&) { rejected = true; }
+                try { stream->SetLength(0); } catch (const NotSupportedException* exception) { rejected = true; delete exception; }
                 if (!rejected) return 23;
                 stream->Dispose();
                 stream->Dispose();
@@ -119,7 +119,7 @@ public sealed class CPPFileDescriptorCapabilityCompilationTests {
                 if (explicitRead->Length() != 5 || explicitRead->CanWrite() || explicitRead->Read(bytes, 0, 1) != 1 || bytes[0] != 11) return 25;
                 delete explicitRead;
                 rejected = false;
-                try { delete FileDescriptorFixture::OpenRead(missing); } catch (const FileNotFoundException&) { rejected = true; }
+                try { delete FileDescriptorFixture::OpenRead(missing); } catch (const FileNotFoundException* exception) { rejected = true; delete exception; }
                 if (!rejected) return 26;
 
             #if !HE_CPP_RUNTIME_HAS_FILE_DESCRIPTOR_APIS
@@ -127,24 +127,28 @@ public sealed class CPPFileDescriptorCapabilityCompilationTests {
                 for (const char* candidate : {path, missing}) {
                     for (FileMode mode : modes) {
                         rejected = false;
-                        try { FileStream invalid(candidate, mode); } catch (const NotSupportedException&) { rejected = true; }
+                        try { FileStream invalid(candidate, mode); } catch (const NotSupportedException* exception) { rejected = true; delete exception; }
                         if (!rejected) return 27;
                     }
                     for (FileAccess access : {FileAccess::Write, FileAccess::ReadWrite}) {
                         rejected = false;
                         try { FileStream invalid(candidate, FileMode::Open, access, FileShare::ReadWrite); }
-                        catch (const NotSupportedException&) { rejected = true; }
+                        catch (const NotSupportedException* exception) { rejected = true; delete exception; }
                         if (!rejected) return 28;
                     }
                     rejected = false;
                     try { FileStream invalid(candidate, FileMode::OpenOrCreate, FileAccess::Read, FileShare::ReadWrite); }
-                    catch (const NotSupportedException&) { rejected = true; }
+                    catch (const NotSupportedException* exception) { rejected = true; delete exception; }
                     if (!rejected) return 29;
                 }
             #endif
                 // Restore the byte changed by the test's independent stdio writer.
                 writer = std::fopen(path, "r+b");
                 if (!writer || std::fseek(writer, 4, SEEK_SET) != 0 || std::fputc(55, writer) == EOF || std::fclose(writer) != 0) return 30;
+            } catch (const Exception* error) {
+                std::cerr << error->what();
+                delete error;
+                return 31;
             } catch (const std::exception& error) {
                 std::cerr << error.what();
                 return 31;
@@ -194,8 +198,12 @@ public sealed class CPPFileDescriptorCapabilityCompilationTests {
             try {
                 FileStream* stream = FileDescriptorFixture::Create("{{escapedDestinationPath}}");
                 delete stream;
-            } catch (const NotSupportedException&) {
+            } catch (const NotSupportedException* exception) {
                 rejected = true;
+                delete exception;
+            } catch (const Exception* exception) {
+                delete exception;
+                return 2;
             } catch (...) {
                 return 2;
             }
