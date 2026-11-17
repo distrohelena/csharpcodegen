@@ -2827,6 +2827,10 @@ namespace cs2.ts {
                 return new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType("string"));
             }
 
+            if (TryProcessNativeOwnershipInvocation(semantic, context, invocationExpression, lines, out ExpressionResult ownershipResult)) {
+                return ownershipResult;
+            }
+
             if (TryProcessNumericFrameworkInvocation(semantic, context, invocationExpression, lines, out ExpressionResult numericFrameworkResult)) {
                 return numericFrameworkResult;
             }
@@ -3284,6 +3288,55 @@ namespace cs2.ts {
             lines.Add(oldValue);
             lines.Add("; })()");
             result = new ExpressionResult(true, VariablePath.Unknown, returnType) { BeforeLines = prerequisites };
+            return true;
+        }
+
+        /// <summary>Preserves managed cleanup and caller storage mutation for the native ownership intrinsics.</summary>
+        bool TryProcessNativeOwnershipInvocation(SemanticModel semantic, LayerContext context,
+            InvocationExpressionSyntax invocation, List<string> lines, out ExpressionResult result) {
+            result = default;
+            IMethodSymbol method = GetInvocationMethodSymbol(semantic, invocation);
+            if (method == null || !method.IsStatic || method.ContainingType?.ToDisplayString() != "helengine.NativeOwnership") {
+                return false;
+            }
+            if (invocation.ArgumentList.Arguments.Count != 1) { throw new NotSupportedException("NativeOwnership requires one argument."); }
+            string name = method.Name;
+            bool release = name == "Release" || name == "DisposeAndRelease" || name == "DeleteItemsAndRelease" || name == "DisposeItemsAndRelease";
+            bool dispose = name == "DisposeAndRelease" || name == "DisposeAndDelete" || name == "DisposeItemsAndRelease";
+            if (!release && !dispose && name != "Delete" && name != "DetachOwned") { throw new NotSupportedException("Unknown NativeOwnership operation: " + name); }
+            ExpressionSyntax argument = invocation.ArgumentList.Arguments[0].Expression;
+            // Ref storage must remain the same after user disposal code runs. Other ref shapes need a captured location.
+            if (release && argument is not IdentifierNameSyntax &&
+                argument is not MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }) {
+                throw new NotSupportedException("NativeOwnership ref arguments currently require a local or this-field.");
+            }
+            ISymbol storage = semantic.GetSymbolInfo(argument).Symbol;
+            if (release && !(storage is IFieldSymbol { RefKind: RefKind.None } ||
+                storage is ILocalSymbol { RefKind: RefKind.None } || storage is IParameterSymbol { RefKind: RefKind.None })) {
+                throw new NotSupportedException("NativeOwnership cannot lower a ref alias or ref-returning property.");
+            }
+            List<string> prerequisites = new List<string>();
+            string target = BuildExpressionString(semantic, context, argument, prerequisites);
+            if (!release && !dispose) {
+                // Managed Delete/DetachOwned still evaluate their argument, but GC owns reclamation.
+                lines.Add("void (" + target + ")");
+            } else if (!dispose) {
+                lines.Add("(" + target + " = null!)");
+            } else {
+                string owned = TemporaryNames.Allocate(semantic, "__ownedValue");
+                lines.Add("(() => { const " + owned + " = " + target + "; ");
+                if (name == "DisposeItemsAndRelease") {
+                    string item = TemporaryNames.Allocate(semantic, "__ownedItem");
+                    string index = TemporaryNames.Allocate(semantic, "__ownedIndex");
+                    // The source helper re-reads ref storage after each disposal, including reentrant replacements.
+                    lines.Add("if (" + owned + " != null) { for (let " + index + " = 0; " + index + " < " + target + ".length; " + index + "++) { const " + item + " = " + target + "[" + index + "]; if (" + item + " != null) { " + item + ".dispose(); } } } ");
+                } else {
+                    lines.Add("if (" + owned + " != null) { " + owned + ".dispose(); } ");
+                }
+                if (release) { lines.Add(target + " = null!; "); }
+                lines.Add("})()");
+            }
+            result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType(method.ReturnType)) { BeforeLines = prerequisites };
             return true;
         }
 
