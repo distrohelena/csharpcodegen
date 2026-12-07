@@ -10,6 +10,18 @@ namespace cs2.cpp;
 /// Verifies that each native-owned member is assigned owned values, cleaned before replacement, and released by disposal.
 /// </summary>
 public sealed class CPPOwnedMemberContractValidator {
+    /// <summary>Memoizes closed helper exit states when the tracked member initially has a live owner.</summary>
+    readonly Dictionary<ISymbol, Dictionary<IMethodSymbol, bool>> LiveHelperExitStates = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Memoizes closed helper exit states when the tracked member initially has no release obligation.</summary>
+    readonly Dictionary<ISymbol, Dictionary<IMethodSymbol, bool>> ReleasedHelperExitStates = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Tracks the private helper chain currently being evaluated so recursive calls cannot establish a release proof.</summary>
+    readonly HashSet<IMethodSymbol> ActiveHelperReleaseMethods = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Marks recursive helper chains as unproven even when a later statement syntactically releases the member.</summary>
+    readonly HashSet<IMethodSymbol> RecursiveHelperReleaseMethods = new(SymbolEqualityComparer.Default);
+
     /// <summary>
     /// Classifies values assigned into owned members.
     /// </summary>
@@ -56,6 +68,10 @@ public sealed class CPPOwnedMemberContractValidator {
             throw new ArgumentNullException(nameof(analysis));
         }
 
+        LiveHelperExitStates.Clear();
+        ReleasedHelperExitStates.Clear();
+        ActiveHelperReleaseMethods.Clear();
+        RecursiveHelperReleaseMethods.Clear();
         List<CPPConversionDiagnostic> diagnostics = [];
         foreach (Compilation compilation in compilations) {
             ValidateCompilation(compilation, analysis, diagnostics);
@@ -88,7 +104,7 @@ public sealed class CPPOwnedMemberContractValidator {
                     }
 
                     IMethodSymbol method = semanticModel.GetEnclosingSymbol(assignmentSyntax.SpanStart) as IMethodSymbol;
-                    if (method == null) {
+                    if (method == null || CPPIntrinsicOwnershipCatalog.IsOpaqueNativeBoundary(method)) {
                         continue;
                     }
 
@@ -351,6 +367,10 @@ public sealed class CPPOwnedMemberContractValidator {
         bool memberStartsInitialized,
         CPPOwnershipAnalysisResult analysis,
         ICollection<CPPConversionDiagnostic> diagnostics) {
+        if (CPPIntrinsicOwnershipCatalog.IsOpaqueNativeBoundary(method)) {
+            return;
+        }
+
         bool delegatesToThisConstructor = methodDeclaration is ConstructorDeclarationSyntax constructorDeclaration &&
             constructorDeclaration.Initializer?.IsKind(SyntaxKind.ThisConstructorInitializer) == true;
         bool startsReleased = method.MethodKind == MethodKind.Constructor &&
@@ -375,8 +395,8 @@ public sealed class CPPOwnedMemberContractValidator {
                 member,
                 semanticModel);
             foreach (SyntaxNode syntax in GetMemberSyntax(block)) {
-                if (syntax is InvocationExpressionSyntax invocation && IsMemberRelease(invocation, semanticModel, member)) {
-                    released = true;
+                if (syntax is InvocationExpressionSyntax invocation) {
+                    released = ResolveInvocationReleaseState(invocation, semanticModel, member, released);
                 } else if (syntax is AssignmentExpressionSyntax assignment && IsMemberAssignment(assignment, semanticModel, member)) {
                     bool clearsMember = IsNullAssignment(assignment, semanticModel);
                     ValidateAssignedOwnership(assignment, semanticModel, method, analysis, diagnostics);
@@ -423,7 +443,7 @@ public sealed class CPPOwnedMemberContractValidator {
     /// <param name="semanticModel">Semantic model for block operations.</param>
     /// <param name="startsReleased">Whether the method begins without a prior member value, as constructors do.</param>
     /// <returns>Released state at each reachable block output.</returns>
-    static Dictionary<BasicBlock, bool> ResolveReleaseStates(
+    Dictionary<BasicBlock, bool> ResolveReleaseStates(
         ControlFlowGraph graph,
         ISymbol member,
         SemanticModel semanticModel,
@@ -445,8 +465,8 @@ public sealed class CPPOwnedMemberContractValidator {
                     member,
                     semanticModel);
                 foreach (SyntaxNode syntax in GetMemberSyntax(block)) {
-                if (syntax is InvocationExpressionSyntax invocation && IsMemberRelease(invocation, semanticModel, member)) {
-                    released = true;
+                if (syntax is InvocationExpressionSyntax invocation) {
+                    released = ResolveInvocationReleaseState(invocation, semanticModel, member, released);
                 } else if (syntax is AssignmentExpressionSyntax assignment && IsMemberAssignment(assignment, semanticModel, member)) {
                     released = IsNullAssignment(assignment, semanticModel);
                 }
@@ -486,7 +506,7 @@ public sealed class CPPOwnedMemberContractValidator {
     /// <param name="member">Owned member whose finalization operations should be applied.</param>
     /// <param name="semanticModel">Semantic model for finalization operations.</param>
     /// <returns><c>true</c> only when every known incoming path has released the member.</returns>
-    static bool ResolveInputState(
+    bool ResolveInputState(
         ControlFlowGraph graph,
         BasicBlock block,
         IReadOnlyDictionary<BasicBlock, bool> outputStates,
@@ -502,11 +522,88 @@ public sealed class CPPOwnedMemberContractValidator {
             .Select(predecessor => ApplyMemberFinalizationRegions(
                 graph,
                 predecessor,
-                outputStates[predecessor.Source],
+                outputStates[predecessor.Source] || BranchProvesVacantMember(predecessor, member),
                 member,
                 semanticModel))
             .ToArray();
         return predecessorStates.Length > 0 && predecessorStates.All(released => released);
+    }
+
+    /// <summary>
+    /// Recognizes a reference-equality edge proving that the current field has no owned allocation because it is null or the framework static empty array.
+    /// </summary>
+    /// <param name="branch">Control-flow edge whose comparison result is known.</param>
+    /// <param name="member">Owned field whose release obligation is being tracked.</param>
+    /// <returns><c>true</c> only on an edge proving null storage or the exact System.Array.Empty sentinel on this instance.</returns>
+    static bool BranchProvesVacantMember(ControlFlowBranch branch, ISymbol member) {
+        BasicBlock source = branch.Source;
+        if (source.ConditionKind == ControlFlowConditionKind.None) {
+            return false;
+        }
+
+        bool comparisonResult = branch.IsConditionalSuccessor
+            ? source.ConditionKind == ControlFlowConditionKind.WhenTrue
+            : source.ConditionKind == ControlFlowConditionKind.WhenFalse;
+        IOperation condition = UnwrapConversion(source.BranchValue);
+        while (condition is IUnaryOperation unary &&
+            unary.OperatorKind == UnaryOperatorKind.Not && unary.OperatorMethod == null) {
+            comparisonResult = !comparisonResult;
+            condition = UnwrapConversion(unary.Operand);
+        }
+        if (condition is not IBinaryOperation comparison || comparison.OperatorMethod != null ||
+            (comparison.OperatorKind != BinaryOperatorKind.Equals && comparison.OperatorKind != BinaryOperatorKind.NotEquals)) {
+            return false;
+        }
+        bool referencesEqual = comparison.OperatorKind == BinaryOperatorKind.Equals
+            ? comparisonResult
+            : !comparisonResult;
+        if (!referencesEqual) {
+            return false;
+        }
+
+        return IsCurrentFieldAndNull(comparison.LeftOperand, comparison.RightOperand, member) ||
+            IsCurrentFieldAndNull(comparison.RightOperand, comparison.LeftOperand, member) ||
+            IsCurrentFieldAndStaticEmptyArray(comparison.LeftOperand, comparison.RightOperand, member) ||
+            IsCurrentFieldAndStaticEmptyArray(comparison.RightOperand, comparison.LeftOperand, member);
+    }
+
+    /// <summary>Matches a built-in null comparison against the exact owned field on the current instance.</summary>
+    /// <param name="fieldOperand">Potential current-instance field reference.</param>
+    /// <param name="nullOperand">Potential constant null operand.</param>
+    /// <param name="member">Owned field whose storage obligation is tracked.</param>
+    /// <returns>True for the exact field and a constant null, never another receiver or a computed property.</returns>
+    static bool IsCurrentFieldAndNull(IOperation fieldOperand, IOperation nullOperand, ISymbol member) {
+        IOperation nullValue = UnwrapConversion(nullOperand);
+        return UnwrapConversion(fieldOperand) is IFieldReferenceOperation field &&
+            SymbolEqualityComparer.Default.Equals(field.Field, member) &&
+            (field.Field.IsStatic || field.Instance is IInstanceReferenceOperation {
+                ReferenceKind: InstanceReferenceKind.ContainingTypeInstance
+            }) && nullValue != null && nullValue.ConstantValue.HasValue && nullValue.ConstantValue.Value == null;
+    }
+
+    /// <summary>
+    /// Matches the current instance's exact array field against System.Array.Empty of the same element type.
+    /// </summary>
+    /// <param name="fieldOperand">Potential reference to the owned field on this instance.</param>
+    /// <param name="emptyOperand">Potential invocation returning the framework singleton.</param>
+    /// <param name="member">Field symbol whose lifecycle is under validation.</param>
+    /// <returns><c>true</c> for the built-in static sentinel, never an arbitrary borrowed return or another receiver.</returns>
+    static bool IsCurrentFieldAndStaticEmptyArray(IOperation fieldOperand, IOperation emptyOperand, ISymbol member) {
+        if (UnwrapConversion(fieldOperand) is not IFieldReferenceOperation field ||
+            !SymbolEqualityComparer.Default.Equals(field.Field, member) ||
+            field.Field.Type is not IArrayTypeSymbol arrayType ||
+            (!field.Field.IsStatic && field.Instance is not IInstanceReferenceOperation {
+                ReferenceKind: InstanceReferenceKind.ContainingTypeInstance
+            }) ||
+            UnwrapConversion(emptyOperand) is not IInvocationOperation invocation) {
+            return false;
+        }
+
+        IMethodSymbol method = invocation.TargetMethod;
+        return method.IsStatic && method.ContainingType.SpecialType == SpecialType.System_Array &&
+            string.Equals(method.Name, "Empty", StringComparison.Ordinal) &&
+            method.TypeArguments.Length == 1 && invocation.Arguments.Length == 0 &&
+            SymbolEqualityComparer.Default.Equals(method.ReturnType, arrayType);
     }
 
     /// <summary>
@@ -518,7 +615,7 @@ public sealed class CPPOwnedMemberContractValidator {
     /// <param name="member">Owned member being tracked.</param>
     /// <param name="semanticModel">Semantic model for finalization operations.</param>
     /// <returns>The member release state after every finally region executes.</returns>
-    static bool ApplyMemberFinalizationRegions(
+    bool ApplyMemberFinalizationRegions(
         ControlFlowGraph graph,
         ControlFlowBranch branch,
         bool released,
@@ -545,7 +642,7 @@ public sealed class CPPOwnedMemberContractValidator {
     /// <param name="member">Owned member being tracked.</param>
     /// <param name="semanticModel">Semantic model for region operations.</param>
     /// <returns><c>true</c> only when every executable region exit has released the member.</returns>
-    static bool ApplyMemberFinalizationRegion(
+    bool ApplyMemberFinalizationRegion(
         ControlFlowGraph graph,
         ControlFlowRegion finallyRegion,
         bool sourceReleased,
@@ -568,7 +665,7 @@ public sealed class CPPOwnedMemberContractValidator {
                     if (predecessor.Source.Ordinal >= finallyRegion.FirstBlockOrdinal &&
                         predecessor.Source.Ordinal <= finallyRegion.LastBlockOrdinal &&
                         regionOutputs.TryGetValue(predecessor.Source, out bool predecessorReleased)) {
-                        incomingStates.Add(predecessorReleased);
+                        incomingStates.Add(predecessorReleased || BranchProvesVacantMember(predecessor, member));
                     }
                 }
                 if (incomingStates.Count == 0) {
@@ -577,8 +674,8 @@ public sealed class CPPOwnedMemberContractValidator {
 
                 bool released = incomingStates.All(value => value);
                 foreach (SyntaxNode syntax in GetMemberSyntax(block)) {
-                    if (syntax is InvocationExpressionSyntax invocation && IsMemberRelease(invocation, semanticModel, member)) {
-                        released = true;
+                    if (syntax is InvocationExpressionSyntax invocation) {
+                        released = ResolveInvocationReleaseState(invocation, semanticModel, member, released);
                     } else if (syntax is AssignmentExpressionSyntax assignment && IsMemberAssignment(assignment, semanticModel, member)) {
                         released = IsNullAssignment(assignment, semanticModel);
                     }
@@ -686,7 +783,7 @@ public sealed class CPPOwnedMemberContractValidator {
                     if (predecessor.Source.Ordinal >= finallyRegion.FirstBlockOrdinal &&
                         predecessor.Source.Ordinal <= finallyRegion.LastBlockOrdinal &&
                         regionOutputs.TryGetValue(predecessor.Source, out bool predecessorReleased)) {
-                        incomingStates.Add(predecessorReleased);
+                        incomingStates.Add(predecessorReleased || BranchProvesVacantMember(predecessor, member));
                     }
                 }
                 if (incomingStates.Count == 0) {
@@ -695,8 +792,8 @@ public sealed class CPPOwnedMemberContractValidator {
 
                 bool released = incomingStates.All(value => value);
                 foreach (SyntaxNode syntax in GetMemberSyntax(block)) {
-                    if (syntax is InvocationExpressionSyntax invocation && IsMemberRelease(invocation, semanticModel, member)) {
-                        released = true;
+                    if (syntax is InvocationExpressionSyntax invocation) {
+                        released = ResolveInvocationReleaseState(invocation, semanticModel, member, released);
                     } else if (syntax is AssignmentExpressionSyntax assignment && IsMemberAssignment(assignment, semanticModel, member)) {
                         bool clearsMember = IsNullAssignment(assignment, semanticModel);
                         ValidateAssignedOwnership(assignment, semanticModel, method, analysis, diagnostics);
@@ -919,6 +1016,65 @@ public sealed class CPPOwnedMemberContractValidator {
         return SymbolEqualityComparer.Default.Equals(targetMember, member);
     }
 
+    /// <summary>Applies direct cleanup or a closed private helper's normal-exit state without losing subsequent member replacement.</summary>
+    /// <param name="invocationSyntax">Invocation represented by the current control-flow block.</param>
+    /// <param name="semanticModel">Semantic model binding this call and any same-compilation helper declaration.</param>
+    /// <param name="member">Exact owned member whose release obligation is tracked.</param>
+    /// <param name="released">Member state immediately before this call.</param>
+    /// <returns>The member state on normal return; unclosed calls establish no new release proof.</returns>
+    bool ResolveInvocationReleaseState(
+        InvocationExpressionSyntax invocationSyntax,
+        SemanticModel semanticModel,
+        ISymbol member,
+        bool released) {
+        if (IsMemberRelease(invocationSyntax, semanticModel, member)) {
+            return true;
+        }
+        if (semanticModel.GetOperation(invocationSyntax) is not IInvocationOperation invocation) {
+            return released;
+        }
+        IMethodSymbol helper = invocation.TargetMethod;
+        if (helper.MethodKind != MethodKind.Ordinary || helper.DeclaredAccessibility != Accessibility.Private ||
+            helper.IsStatic || helper.IsAsync || helper.IsAbstract || helper.IsVirtual || helper.IsOverride || helper.IsExtern ||
+            !helper.ReturnsVoid || helper.Arity != 0 || helper.Parameters.Length != 0 ||
+            invocation.Arguments.Length != 0 || helper.DeclaringSyntaxReferences.Length != 1 ||
+            !SymbolEqualityComparer.Default.Equals(helper.ContainingType, member.ContainingType) ||
+            UnwrapConversion(invocation.Instance) is not IInstanceReferenceOperation {
+                ReferenceKind: InstanceReferenceKind.ContainingTypeInstance
+            } || CPPIntrinsicOwnershipCatalog.IsOpaqueNativeBoundary(helper)) {
+            return released;
+        }
+        if (helper.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax declaration ||
+            (declaration.Body == null && declaration.ExpressionBody == null)) {
+            return released;
+        }
+
+        Dictionary<ISymbol, Dictionary<IMethodSymbol, bool>> cache = released ? ReleasedHelperExitStates : LiveHelperExitStates;
+        if (!cache.TryGetValue(member, out Dictionary<IMethodSymbol, bool> helperStates)) {
+            helperStates = new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+            cache.Add(member, helperStates);
+        }
+        if (helperStates.TryGetValue(helper, out bool knownState)) {
+            return knownState;
+        }
+        if (!ActiveHelperReleaseMethods.Add(helper)) {
+            RecursiveHelperReleaseMethods.UnionWith(ActiveHelperReleaseMethods);
+            return false;
+        }
+        try {
+            SemanticModel helperModel = semanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
+            ControlFlowGraph graph = ControlFlowGraph.Create(declaration, helperModel);
+            Dictionary<BasicBlock, bool> outputStates = ResolveReleaseStates(graph, member, helperModel, released);
+            BasicBlock exit = graph.Blocks.Single(block => block.Kind == BasicBlockKind.Exit);
+            bool output = exit.IsReachable && !RecursiveHelperReleaseMethods.Contains(helper) &&
+                ResolveInputState(graph, exit, outputStates, released, member, helperModel);
+            helperStates.Add(helper, output);
+            return output;
+        } finally {
+            ActiveHelperReleaseMethods.Remove(helper);
+        }
+    }
+
     /// <summary>
     /// Determines whether one native cleanup invocation releases the exact owned member symbol.
     /// </summary>
@@ -943,8 +1099,36 @@ public sealed class CPPOwnedMemberContractValidator {
             return false;
         }
 
-        ISymbol argumentMember = ResolveMemberSymbol(UnwrapConversion(invocation.Arguments[0].Value));
-        return SymbolEqualityComparer.Default.Equals(argumentMember, member);
+        IOperation argument = UnwrapConversion(invocation.Arguments[0].Value);
+        ISymbol argumentMember = ResolveMemberSymbol(argument);
+        if (!SymbolEqualityComparer.Default.Equals(argumentMember, member)) {
+            return false;
+        }
+        if (argument is IFieldReferenceOperation field && !field.Field.IsStatic &&
+            semanticModel.GetEnclosingSymbol(invocationSyntax.SpanStart) is IMethodSymbol method &&
+            !method.IsStatic && IsContainingTypeOrBaseType(method.ContainingType, member.ContainingType)) {
+            return field.Instance is IInstanceReferenceOperation {
+                ReferenceKind: InstanceReferenceKind.ContainingTypeInstance
+            };
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Determines whether an instance method tracks a field on its own type or one of its base types.
+    /// </summary>
+    /// <param name="containingType">Type whose instance is the method's current receiver.</param>
+    /// <param name="memberType">Type declaring the field under validation.</param>
+    /// <returns><c>true</c> when cleanup must refer to this instance rather than a different object of the same type.</returns>
+    static bool IsContainingTypeOrBaseType(INamedTypeSymbol containingType, INamedTypeSymbol memberType) {
+        for (INamedTypeSymbol current = containingType; current != null; current = current.BaseType) {
+            if (SymbolEqualityComparer.Default.Equals(current, memberType)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

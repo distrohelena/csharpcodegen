@@ -6,6 +6,20 @@ namespace cs2.cpp;
 /// Provides reviewed ownership contracts for framework operations whose implementation bodies are unavailable to source analysis.
 /// </summary>
 public sealed class CPPIntrinsicOwnershipCatalog {
+    /// <summary>Identifies methods whose managed bodies are replaced by a named native free function during C++ emission.</summary>
+    /// <param name="method">Method whose actual target implementation is being classified.</param>
+    /// <returns>True when a valid native free-function name makes source fallback behavior unavailable to ownership inference.</returns>
+    public static bool IsOpaqueNativeBoundary(IMethodSymbol method) {
+        if (method == null) {
+            return false;
+        }
+
+        return method.GetAttributes().Any(attribute =>
+            MatchesAttributeName(attribute.AttributeClass?.Name ?? string.Empty, "NativeFreeFunction") &&
+            attribute.ConstructorArguments.Length > 0 &&
+            attribute.ConstructorArguments[0].Value is string name && !string.IsNullOrWhiteSpace(name));
+    }
+
     /// <summary>
     /// Tries to classify the ownership of one framework method return value.
     /// </summary>

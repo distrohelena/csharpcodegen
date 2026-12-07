@@ -177,7 +177,7 @@ public sealed class CPPLocalOwnershipAnalyzer {
         }
 
         IMethodSymbol method = semanticModel.GetDeclaredSymbol(executableDeclaration) as IMethodSymbol;
-        if (method == null) {
+        if (method == null || CPPIntrinsicOwnershipCatalog.IsOpaqueNativeBoundary(method)) {
             return;
         }
 

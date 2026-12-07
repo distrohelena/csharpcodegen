@@ -363,6 +363,12 @@ public sealed class CPPMethodOwnershipSummaryResolver {
             if (directAssignment != null) {
                 ISymbol destination = semanticModel.GetSymbolInfo(directAssignment.Left).Symbol;
                 if (destination is IFieldSymbol || destination is IPropertySymbol) {
+                    if (destination is IPropertySymbol property && property.SetMethod?.Parameters.Length == 1 &&
+                        IntrinsicCatalog.TryGetParameterOwnership(property.SetMethod.Parameters[0], out CPPParameterOwnershipKind setterOwnership) &&
+                        setterOwnership == CPPParameterOwnershipKind.TakesOwnership) {
+                        takesOwnership = true;
+                        continue;
+                    }
                     if (HasAttribute(destination, "NativeOwnedMember") &&
                         IntrinsicCatalog.TryGetParameterOwnership(parameter, out CPPParameterOwnershipKind memberDestinationOwnership) &&
                         memberDestinationOwnership == CPPParameterOwnershipKind.TakesOwnership) {
@@ -686,6 +692,16 @@ public sealed class CPPMethodOwnershipSummaryResolver {
                 if (inferredParameter == CPPParameterOwnershipKind.Unknown) {
                     continue;
                 }
+                // Unsupported backend bodies never complete successfully. They cannot contradict a
+                // retained-borrow contract that is fulfilled by a platform override on normal return.
+                if (declaredParameter == CPPParameterOwnershipKind.RetainsBorrow &&
+                    inferredParameter == CPPParameterOwnershipKind.NoEscape &&
+                    declaration is MethodDeclarationSyntax unsupported &&
+                    (unsupported.ExpressionBody?.Expression is ThrowExpressionSyntax ||
+                     (unsupported.Body != null && unsupported.Body.Statements.Count == 1 &&
+                      unsupported.Body.Statements[0] is ThrowStatementSyntax))) {
+                    continue;
+                }
                 if (declaredParameter == CPPParameterOwnershipKind.TakesOwnership &&
                     inferredParameter == CPPParameterOwnershipKind.EscapesWithReturn) {
                     continue;
@@ -823,12 +839,12 @@ public sealed class CPPMethodOwnershipSummaryResolver {
     }
 
     /// <summary>
-    /// Determines whether one method-like declaration has executable source.
+    /// Determines whether one method-like declaration has source behavior that executes in the native target.
     /// </summary>
     /// <param name="method">Method symbol to inspect.</param>
-    /// <returns><c>true</c> when its declaring syntax contains a block or expression body.</returns>
+    /// <returns><c>true</c> for a block or expression body that is not replaced by an opaque native implementation.</returns>
     static bool HasSourceBody(IMethodSymbol method) {
-        if (method?.DeclaringSyntaxReferences.Length != 1) {
+        if (method?.DeclaringSyntaxReferences.Length != 1 || CPPIntrinsicOwnershipCatalog.IsOpaqueNativeBoundary(method)) {
             return false;
         }
 
