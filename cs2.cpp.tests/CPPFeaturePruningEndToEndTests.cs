@@ -122,8 +122,8 @@ namespace ExampleEngine.Core.Scene {
         Assert.Contains("#define HE_CPP_PLATFORM_RETROPPC 1", config);
         Assert.Contains("#define HE_CPP_PLATFORM_IS_LITTLE_ENDIAN 0", config);
         Assert.Contains("#define HE_CPP_PLATFORM_IS_WINDOWS_HOST 0", config);
-        Assert.Contains("#define HE_CPP_FEATURE_SHADERS 0", config);
-        Assert.Contains("#define HE_CPP_FEATURE_DEBUG_OVERLAY 0", config);
+        Assert.Contains("#define HE_CPP_FEATURE_SHADERS 0", File.ReadAllText(Path.Combine(outputPath, "runtime", "feature_config.hpp")));
+        Assert.Contains("#define HE_CPP_FEATURE_DEBUG_OVERLAY 0", File.ReadAllText(Path.Combine(outputPath, "runtime", "feature_config.hpp")));
     }
 
     /// <summary>
@@ -159,7 +159,7 @@ namespace ExampleEngine {
         Assert.Contains("#define HE_CPP_PLATFORM_DS 1", config);
         Assert.Contains("#define HE_CPP_RUNTIME_STL_LITE 1", config);
         Assert.Contains("#define HE_CPP_PLATFORM_IS_WINDOWS_HOST 0", config);
-        Assert.Contains("#define HE_CPP_FEATURE_DEBUG_OVERLAY 0", config);
+        Assert.Contains("#define HE_CPP_FEATURE_DEBUG_OVERLAY 0", File.ReadAllText(Path.Combine(outputPath, "runtime", "feature_config.hpp")));
         Assert.False(File.Exists(Path.Combine(outputPath, "DebugOverlayComponent.hpp")));
         Assert.False(File.Exists(Path.Combine(outputPath, "DebugOverlayComponent.cpp")));
     }

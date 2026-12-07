@@ -227,8 +227,10 @@ public class CPPGeneratedConfigWriterTests {
         string filePath = CPPGeneratedConfigWriter.Write(outputFolder, options, registrar, buildUsageReport);
         string output = File.ReadAllText(filePath);
 
-        Assert.Contains("#define HE_CPP_FEATURE_SHADERS 0", output);
-        Assert.Contains("#define HE_CPP_FEATURE_SPRITES 1", output);
+        Assert.Contains("#include \"runtime/feature_config.hpp\"", output);
+        string features = File.ReadAllText(Path.Combine(outputFolder, "runtime", "feature_config.hpp"));
+        Assert.Contains("#define HE_CPP_FEATURE_SHADERS 0", features);
+        Assert.Contains("#define HE_CPP_FEATURE_SPRITES 1", features);
     }
 
     /// <summary>

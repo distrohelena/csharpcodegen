@@ -631,6 +631,77 @@ public sealed class CPPMethodOwnershipSummaryResolverTests {
         Assert.Equal(CPPOwnershipKind.Borrowed, ResolveSummary(compilation, resolution, "Get").ReturnOwnership);
     }
 
+    /// <summary>Native free-function declarations use their declared contracts rather than their managed-only fallback bodies; ordinary managed contradictions remain errors.</summary>
+    [Fact]
+    public void Resolve_WithNativeFreeFunctionFallbacks_PreservesDeclaredBoundaryContracts() {
+        CSharpCompilation compilation = OwnershipRoslynTestHelper.CreateCompilation("""
+            using System;
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class NativeFreeFunctionAttribute : Attribute {
+                public NativeFreeFunctionAttribute(string name) { }
+            }
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class NativeOwnedReturnAttribute : Attribute { }
+            [AttributeUsage(AttributeTargets.Parameter)]
+            public sealed class NativeRetainsBorrowAttribute : Attribute { }
+            public static class Boundary {
+                [NativeOwnedReturn, NativeFreeFunction("NativeCreate")]
+                public static object Create([NativeRetainsBorrow] object owner) => throw new PlatformNotSupportedException();
+                [NativeFreeFunction("NativeBind")]
+                public static void Bind([NativeRetainsBorrow] object owner) { throw new PlatformNotSupportedException(); }
+                public static void Managed([NativeRetainsBorrow] object owner) { }
+                [NativeFreeFunction("NativeManagedFallback")]
+                public static void ManagedFallback([NativeRetainsBorrow] object owner) {
+                    NativeOwnership.Delete(owner);
+                    throw new PlatformNotSupportedException();
+                }
+            }
+            public static class NativeOwnership {
+                public static void Delete<T>(T value) where T : class { }
+            }
+            """);
+        CPPMethodOwnershipSummaryResolution resolution = new CPPMethodOwnershipSummaryResolver().Resolve([compilation]);
+
+        Assert.Equal(CPPOwnershipKind.Owned, ResolveSummary(compilation, resolution, "Create").ReturnOwnership);
+        Assert.Equal(CPPParameterOwnershipKind.RetainsBorrow, ResolveSummary(compilation, resolution, "Create").GetParameterOwnership(0));
+        Assert.Equal(CPPParameterOwnershipKind.RetainsBorrow, ResolveSummary(compilation, resolution, "Bind").GetParameterOwnership(0));
+        Assert.DoesNotContain(resolution.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN006" && diagnostic.SourceMemberName == "Create");
+        Assert.DoesNotContain(resolution.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN006" && diagnostic.SourceMemberName == "Bind");
+        Assert.Contains(resolution.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN006" && diagnostic.SourceMemberName == "Managed");
+        CPPOwnershipAnalysisResult analysis = new CPPLocalOwnershipAnalyzer().Analyze([compilation], resolution);
+        Assert.DoesNotContain(analysis.Diagnostics, diagnostic => diagnostic.SourceMemberName == "ManagedFallback");
+    }
+
+    /// <summary>A managed fallback cannot manufacture no-escape evidence or a return lifetime for an unannotated native boundary.</summary>
+    [Fact]
+    public void Resolve_WithUnannotatedNativeFreeFunctionFallbacks_ReportsUnknownBoundaryContracts() {
+        CSharpCompilation compilation = OwnershipRoslynTestHelper.CreateCompilation("""
+            using System;
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class NativeFreeFunctionAttribute : Attribute {
+                public NativeFreeFunctionAttribute(string name) { }
+            }
+            public static class Boundary {
+                [NativeFreeFunction("NativeCreate")]
+                public static object Create() => throw new PlatformNotSupportedException();
+                [NativeFreeFunction("NativeBind")]
+                public static void Bind(object owner) => throw new PlatformNotSupportedException();
+                public static object Forward() { return Create(); }
+                public static void Use() {
+                    object value = new object();
+                    Bind(value);
+                }
+            }
+            """);
+        CPPMethodOwnershipSummaryResolution resolution = new CPPMethodOwnershipSummaryResolver().Resolve([compilation]);
+        CPPOwnershipAnalysisResult analysis = new CPPLocalOwnershipAnalyzer().Analyze([compilation], resolution);
+
+        Assert.Equal(CPPOwnershipKind.Unknown, ResolveSummary(compilation, resolution, "Create").ReturnOwnership);
+        Assert.Equal(CPPParameterOwnershipKind.Unknown, ResolveSummary(compilation, resolution, "Bind").GetParameterOwnership(0));
+        Assert.Contains(resolution.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN001" && diagnostic.SourceMemberName == "Forward");
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN001" && diagnostic.SourceMemberName == "Use");
+    }
+
     /// <summary>
     /// Resolves one method summary by containing type and method name.
     /// </summary>
