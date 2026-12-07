@@ -4911,7 +4911,8 @@ namespace cs2.cpp {
         }
 
         bool TryProcessComputedPropertyAssignment(SemanticModel semantic, LayerContext context, AssignmentExpressionSyntax assignment, List<string> lines) {
-            if (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)) {
+            bool compound = !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression);
+            if (assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) {
                 return false;
             }
 
@@ -4925,16 +4926,21 @@ namespace cs2.cpp {
                 return false;
             }
 
+            if (assignment.Left is not IdentifierNameSyntax && assignment.Left is not MemberAccessExpressionSyntax) {
+                return false;
+            }
+            List<string> target = new List<string>();
+            if (compound) { lines.Add("([&]() { "); }
             if (assignment.Left is IdentifierNameSyntax) {
                 if (useSymbolBackedProperty && propertySymbol.IsStatic) {
-                    lines.Add(GetContainingTypeAccessName(context, propertySymbol.ContainingType));
-                    lines.Add("::");
+                    target.Add(GetContainingTypeAccessName(context, propertySymbol.ContainingType));
+                    target.Add("::");
                 } else {
-                    lines.Add("this->");
+                    target.Add("this->");
                 }
             } else if (assignment.Left is MemberAccessExpressionSyntax memberAccess) {
                 int startDepth = context.Class.Count;
-                ExpressionResult receiverResult = ProcessExpression(semantic, context, memberAccess.Expression, lines);
+                ExpressionResult receiverResult = ProcessExpression(semantic, context, memberAccess.Expression, target);
                 context.PopClass(startDepth);
 
                 bool useStaticAccess = receiverResult.VarPath == VariablePath.Static || memberAccess.Expression is BaseExpressionSyntax;
@@ -4958,11 +4964,31 @@ namespace cs2.cpp {
                 if (IsPointerBackedExpressionType(context, semantic, memberAccess.Expression, receiverResult.Type)) {
                     useDirectMemberAccess = false;
                 }
-                AppendMemberAccessSeparator(lines, useStaticAccess, receiverResult.VarPath, useDirectMemberAccess);
+                if (compound && !useStaticAccess) {
+                    lines.Add(useDirectMemberAccess ? "auto&& he_property_receiver = " : "auto he_property_receiver = ");
+                    lines.AddRange(target);
+                    lines.Add("; ");
+                    target.Clear();
+                    target.Add("he_property_receiver");
+                }
+                AppendMemberAccessSeparator(target, useStaticAccess, receiverResult.VarPath, useDirectMemberAccess);
             } else {
                 return false;
             }
 
+            if (compound) {
+                string access = string.Concat(target);
+                string binaryOperator = assignment.OperatorToken.Text[..^1];
+                lines.Add($"auto he_property_value = {access}get_{propertyName}(); ");
+                lines.Add("he_property_value = static_cast<decltype(he_property_value)>(he_property_value ");
+                lines.Add(binaryOperator + " (");
+                int rightDepth = context.Class.Count;
+                ProcessExpression(semantic, context, assignment.Right, lines);
+                context.PopClass(rightDepth);
+                lines.Add($")); {access}set_{propertyName}(he_property_value); return he_property_value; }}())");
+                return true;
+            }
+            lines.AddRange(target);
             lines.Add($"set_{propertyName}(");
             if (TryAppendDelegateMethodGroupAssignmentValue(semantic, context, assignment, lines)) {
             } else {
@@ -6023,6 +6049,14 @@ namespace cs2.cpp {
                 return ownedInsertionResult;
             }
 
+            if (TryProcessInvariantSingleTryParseInvocation(semantic, context, invocationExpression, lines, out ExpressionResult singleParseResult)) {
+                return singleParseResult;
+            }
+
+            if (TryProcessInvariantDoubleTryParseInvocation(semantic, context, invocationExpression, lines, out ExpressionResult doubleParseResult)) {
+                return doubleParseResult;
+            }
+
             if (TryProcessEncodingInvocation(semantic, context, invocationExpression, lines, out VariableType encodingInvocationType)) {
                 return new ExpressionResult(true, VariablePath.Unknown, encodingInvocationType);
             }
@@ -6759,6 +6793,130 @@ namespace cs2.cpp {
 
             VariableType invocationType = VariableUtil.GetVarType(invokedMethodSymbol.ReturnType);
             result = new ExpressionResult(true, VariablePath.Unknown, invocationType);
+            return true;
+        }
+
+        /// <summary>Routes the exact invariant Double.TryParse overload to a fixed IEEE64 runtime helper while preserving normal out declarations.</summary>
+        /// <param name="semantic">Original semantic identities for the primitive overload, style and culture provider.</param>
+        /// <param name="context">Active conversion scope used to lower source and destination expressions.</param>
+        /// <param name="invocation">Managed numeric parsing invocation under consideration.</param>
+        /// <param name="lines">Destination native expression tokens.</param>
+        /// <param name="result">Boolean result and any argument preparation statements.</param>
+        /// <returns>True when the invariant four-argument Double overload was lowered.</returns>
+        bool TryProcessInvariantDoubleTryParseInvocation(SemanticModel semantic, LayerContext context,
+            InvocationExpressionSyntax invocation, List<string> lines, out ExpressionResult result) {
+            result = new ExpressionResult(false);
+            IMethodSymbol method = ResolveInvokedMethodSymbol(semantic, invocation);
+            if (method?.ContainingType.SpecialType != SpecialType.System_Double ||
+                method.Name != "TryParse" || !method.IsStatic || method.Parameters.Length != 4 ||
+                method.Parameters[0].Type.SpecialType != SpecialType.System_String ||
+                !IsFrameworkTypeSymbol(semantic.Compilation, method.Parameters[1].Type, "System.Globalization.NumberStyles")) {
+                return false;
+            }
+
+            ArgumentSyntax[] arguments = AlignInvocationArguments(invocation.ArgumentList.Arguments, method.Parameters);
+            Optional<object> style = semantic.GetConstantValue(arguments[1].Expression);
+            ISymbol provider = semantic.GetSymbolInfo(arguments[2].Expression).Symbol;
+            bool invariant = provider is IPropertySymbol property && property.IsStatic && property.Name == "InvariantCulture" &&
+                IsFrameworkTypeSymbol(semantic.Compilation, property.ContainingType, "System.Globalization.CultureInfo");
+            if (!style.HasValue || Convert.ToInt32(style.Value, System.Globalization.CultureInfo.InvariantCulture) !=
+                    (int)System.Globalization.NumberStyles.Float || !invariant) {
+                throw new NotSupportedException("Native Double.TryParse requires NumberStyles.Float and CultureInfo.InvariantCulture.");
+            }
+
+            List<string> beforeLines = new();
+            Dictionary<int, List<string>> argumentTokens = new();
+            foreach (ArgumentSyntax argument in invocation.ArgumentList.Arguments) {
+                int parameterIndex = Array.IndexOf(arguments, argument);
+                if (parameterIndex != 0 && parameterIndex != 3) {
+                    continue;
+                }
+
+                int depth = context.DepthClass;
+                List<string> expressionLines = new();
+                ExpressionResult argumentResult = ProcessExpression(semantic, context, argument.Expression, expressionLines);
+                context.PopClass(depth);
+                if (argumentResult.BeforeLines != null) {
+                    beforeLines.AddRange(argumentResult.BeforeLines);
+                }
+                List<string> loweredArgument = new();
+                AppendInvocationArgument(semantic, context, argument.Expression, expressionLines,
+                    method.Parameters[parameterIndex], method, beforeLines, loweredArgument);
+                if (parameterIndex == 3) {
+                    AddRefOrOutDeclarationBeforeLines(semantic, context, argument.Expression, method.Parameters[parameterIndex], beforeLines);
+                }
+                argumentTokens.Add(parameterIndex, loweredArgument);
+            }
+
+            RegisterRuntimeRequirement("Number");
+            lines.Add("Number::TryParseInvariantDouble(");
+            lines.AddRange(argumentTokens[0]);
+            lines.Add(", ");
+            lines.AddRange(argumentTokens[3]);
+            lines.Add(")");
+            result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType("bool"), beforeLines);
+            return true;
+        }
+
+        /// <summary>Routes the exact invariant Single.TryParse overload to a fixed IEEE32 runtime helper while preserving normal out declarations.</summary>
+        /// <param name="semantic">Original semantic identities for the primitive overload, style and culture provider.</param>
+        /// <param name="context">Active conversion scope used to lower source and destination expressions.</param>
+        /// <param name="invocation">Managed numeric parsing invocation under consideration.</param>
+        /// <param name="lines">Destination native expression tokens.</param>
+        /// <param name="result">Boolean result and any argument preparation statements.</param>
+        /// <returns>True when the invariant four-argument Single overload was lowered.</returns>
+        bool TryProcessInvariantSingleTryParseInvocation(SemanticModel semantic, LayerContext context,
+            InvocationExpressionSyntax invocation, List<string> lines, out ExpressionResult result) {
+            result = new ExpressionResult(false);
+            IMethodSymbol method = ResolveInvokedMethodSymbol(semantic, invocation);
+            if (method?.ContainingType.SpecialType != SpecialType.System_Single ||
+                method.Name != "TryParse" || !method.IsStatic || method.Parameters.Length != 4 ||
+                method.Parameters[0].Type.SpecialType != SpecialType.System_String ||
+                !IsFrameworkTypeSymbol(semantic.Compilation, method.Parameters[1].Type, "System.Globalization.NumberStyles")) {
+                return false;
+            }
+
+            ArgumentSyntax[] arguments = AlignInvocationArguments(invocation.ArgumentList.Arguments, method.Parameters);
+            Optional<object> style = semantic.GetConstantValue(arguments[1].Expression);
+            ISymbol provider = semantic.GetSymbolInfo(arguments[2].Expression).Symbol;
+            bool invariant = provider is IPropertySymbol property && property.IsStatic && property.Name == "InvariantCulture" &&
+                IsFrameworkTypeSymbol(semantic.Compilation, property.ContainingType, "System.Globalization.CultureInfo");
+            if (!style.HasValue || Convert.ToInt32(style.Value, System.Globalization.CultureInfo.InvariantCulture) !=
+                    (int)System.Globalization.NumberStyles.Float || !invariant) {
+                throw new NotSupportedException("Native Single.TryParse requires NumberStyles.Float and CultureInfo.InvariantCulture.");
+            }
+
+            List<string> beforeLines = new();
+            Dictionary<int, List<string>> argumentTokens = new();
+            foreach (ArgumentSyntax argument in invocation.ArgumentList.Arguments) {
+                int parameterIndex = Array.IndexOf(arguments, argument);
+                if (parameterIndex != 0 && parameterIndex != 3) {
+                    continue;
+                }
+
+                int depth = context.DepthClass;
+                List<string> expressionLines = new();
+                ExpressionResult argumentResult = ProcessExpression(semantic, context, argument.Expression, expressionLines);
+                context.PopClass(depth);
+                if (argumentResult.BeforeLines != null) {
+                    beforeLines.AddRange(argumentResult.BeforeLines);
+                }
+                List<string> loweredArgument = new();
+                AppendInvocationArgument(semantic, context, argument.Expression, expressionLines,
+                    method.Parameters[parameterIndex], method, beforeLines, loweredArgument);
+                if (parameterIndex == 3) {
+                    AddRefOrOutDeclarationBeforeLines(semantic, context, argument.Expression, method.Parameters[parameterIndex], beforeLines);
+                }
+                argumentTokens.Add(parameterIndex, loweredArgument);
+            }
+
+            RegisterRuntimeRequirement("Number");
+            lines.Add("Number::TryParseInvariantSingle(");
+            lines.AddRange(argumentTokens[0]);
+            lines.Add(", ");
+            lines.AddRange(argumentTokens[3]);
+            lines.Add(")");
+            result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType("bool"), beforeLines);
             return true;
         }
 
@@ -7636,7 +7794,8 @@ namespace cs2.cpp {
 
             string methodName = encodingMethodIdentifier.Identifier.Text;
             if (!string.Equals(methodName, "GetBytes", StringComparison.Ordinal) &&
-                !string.Equals(methodName, "GetString", StringComparison.Ordinal)) {
+                !string.Equals(methodName, "GetString", StringComparison.Ordinal) &&
+                !string.Equals(methodName, "GetByteCount", StringComparison.Ordinal)) {
                 return false;
             }
 
@@ -7655,7 +7814,7 @@ namespace cs2.cpp {
             } else {
                 resultType = string.Equals(methodName, "GetBytes", StringComparison.Ordinal)
                     ? VariableUtil.GetVarType("byte[]")
-                    : VariableUtil.GetVarType("string");
+                    : VariableUtil.GetVarType(methodName == "GetByteCount" ? "int" : "string");
             }
 
             return true;
@@ -15386,7 +15545,9 @@ namespace cs2.cpp {
                         }
 
                         typeData.IsNativeType = false;
-                        return parsedType;
+                        return parsedType.GenericArgs.Count > 0
+                            ? CreateConvertedGenericType(parsedType, parsedType.TypeName)
+                            : parsedType;
                 }
                 case VariableDataType.Array: {
                         codeConverter?.RegisterRuntimeRequirement("NativeArray");
@@ -16187,7 +16348,7 @@ namespace cs2.cpp {
                 return !string.IsNullOrWhiteSpace(delegateWrapperTypeName);
             }
 
-            if (!namedTypeSymbol.IsGenericType) {
+            if (!namedTypeSymbol.IsGenericType && !IsActionTypeSymbol(namedTypeSymbol)) {
                 return false;
             }
 
@@ -16806,9 +16967,11 @@ namespace cs2.cpp {
                 string.Equals(typeName, "System.DivideByZeroException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.OverflowException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.EndOfStreamException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.IO.InvalidDataException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.FileNotFoundException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.DirectoryNotFoundException", StringComparison.Ordinal) ||
-                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal);
+                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.FormatException", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -16838,6 +17001,8 @@ namespace cs2.cpp {
                 nativeTypeName = "DivideByZeroException";
             } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.OverflowException")) {
                 nativeTypeName = "OverflowException";
+            } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.IO.InvalidDataException")) {
+                nativeTypeName = "InvalidDataException";
             } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.IO.EndOfStreamException")) {
                 nativeTypeName = "EndOfStreamException";
             } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.IO.FileNotFoundException")) {
@@ -16846,6 +17011,8 @@ namespace cs2.cpp {
                 nativeTypeName = "DirectoryNotFoundException";
             } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.NotSupportedException")) {
                 nativeTypeName = "NotSupportedException";
+            } else if (IsFrameworkTypeSymbol(compilation, typeSymbol, "System.FormatException")) {
+                nativeTypeName = "FormatException";
             }
 
             return nativeTypeName.Length > 0;
@@ -19599,7 +19766,8 @@ namespace cs2.cpp {
                 return true;
             }
 
-            if (accessNode?.Parent is MemberAccessExpressionSyntax memberAccess) {
+            if (accessNode?.Parent is MemberAccessExpressionSyntax memberAccess &&
+                ReferenceEquals(memberAccess.Name, accessNode)) {
                 if (memberAccess.Parent is AssignmentExpressionSyntax memberAssignmentExpression &&
                     ReferenceEquals(memberAssignmentExpression.Left, memberAccess)) {
                         return true;
