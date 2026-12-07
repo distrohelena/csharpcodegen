@@ -1760,6 +1760,10 @@ namespace cs2.ts {
             if (typeSymbol == null) {
                 throw new InvalidOperationException("Unable to resolve implicit object creation type.");
             }
+            if (typeSymbol.SpecialType == SpecialType.System_Object) {
+                lines.Add("new Object()");
+                return new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType(typeSymbol));
+            }
 
             TypeScriptProgram tsProgram = (TypeScriptProgram)context.Program;
             VariableType type = VariableUtil.GetVarType(typeSymbol);
@@ -2771,6 +2775,17 @@ namespace cs2.ts {
             bool isFrameworkMathSyntax = numericMemberAccess != null &&
                 (numericMemberAccess.Expression.ToString() == "Math" || numericMemberAccess.Expression.ToString() == "MathF" ||
                  numericMemberAccess.Expression.ToString() == "System.Math" || numericMemberAccess.Expression.ToString() == "System.MathF");
+            if (method?.ContainingType.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
+                method.Name is "IsNaN" or "IsInfinity" && invocationExpression.ArgumentList.Arguments.Count == 1) {
+                bool infinity = method.Name == "IsInfinity";
+                lines.Add(infinity ? "(Math.abs(" : "Number.isNaN(");
+                int depth = context.DepthClass;
+                ProcessExpression(semantic, context, invocationExpression.ArgumentList.Arguments[0].Expression, lines);
+                context.PopClass(depth);
+                lines.Add(infinity ? ") === Infinity)" : ")");
+                result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType(method.ReturnType));
+                return true;
+            }
             string mathName = numericMemberAccess?.Name.Identifier.ValueText;
             string mathTarget = mathName switch {
                 "Abs" => "abs",
