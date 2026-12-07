@@ -214,6 +214,27 @@ namespace cs2.ts {
             ExpressionSyntax expression,
             List<string> lines,
             List<ExpressionResult> refTypes = null) {
+            try {
+                return ProcessExpressionCore(semantic, context, expression, lines, refTypes);
+            } catch (Exception error) when (error is not OperationCanceledException) {
+                TypeScriptFunction.ReportEmissionFailure(error, context?.GetCurrentClass(), context?.GetCurrentFunction()?.Function, expression, semantic);
+                throw;
+            }
+        }
+
+        /// <summary>Runs the existing expression dispatch after the diagnostic boundary has captured its original source context.</summary>
+        /// <param name="semantic">Semantic owner of the original expression tree.</param>
+        /// <param name="context">Current conversion frames and metadata.</param>
+        /// <param name="expression">Source expression whose behavior must be preserved.</param>
+        /// <param name="lines">Destination tokens for normal conversion.</param>
+        /// <param name="refTypes">Existing optional by-reference tracking.</param>
+        /// <returns>The unchanged expression conversion result.</returns>
+        ExpressionResult ProcessExpressionCore(
+            SemanticModel semantic,
+            LayerContext context,
+            ExpressionSyntax expression,
+            List<string> lines,
+            List<ExpressionResult> refTypes) {
             if (expression is AssignmentExpressionSyntax discard &&
                 discard.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
                 semantic.GetOperation(discard.Left) is Microsoft.CodeAnalysis.Operations.IDiscardOperation) {
@@ -402,6 +423,9 @@ namespace cs2.ts {
                 memberAccessSyntax.Parent is InvocationExpressionSyntax);
             bool isMethod = isInvocation;
 
+            if (identifier.SyntaxTree != semantic.SyntaxTree) {
+                throw new InvalidOperationException($"Semantic tree mismatch for {context.GetCurrentClass()?.Name}.{context.GetCurrentFunction()?.Function.Name}: expression '{identifier.Parent}', node file '{identifier.SyntaxTree.FilePath}', semantic file '{semantic.SyntaxTree.FilePath}'.");
+            }
             SymbolInfo symbolInfo = semantic.GetSymbolInfo(identifier);
             ISymbol nsSymbol = symbolInfo.Symbol;
             if (nsSymbol is IPropertySymbol arrayLengthProperty &&
@@ -1761,6 +1785,13 @@ namespace cs2.ts {
                 throw new InvalidOperationException("Unable to resolve implicit object creation type.");
             }
 
+            // System.Object is a runtime constructor here, even when its declared TypeScript
+            // representation is `any`. Target-typed new() must never construct that erased type.
+            if (typeSymbol.SpecialType == SpecialType.System_Object) {
+                lines.Add("new Object()");
+                return new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType("object"));
+            }
+
             TypeScriptProgram tsProgram = (TypeScriptProgram)context.Program;
             VariableType type = VariableUtil.GetVarType(typeSymbol);
             ConversionClass resolvedClass = GetClass(tsProgram, type);
@@ -2500,7 +2531,9 @@ namespace cs2.ts {
                 return;
             }
 
-            SemanticModel resolvedSemantic = resolvedOwner.Semantic ?? semantic;
+            SemanticModel compilationOwner = resolvedOwner.Semantic;
+            if (compilationOwner == null) compilationOwner = semantic;
+            SemanticModel resolvedSemantic = TypeScriptFunction.ResolveFunctionSemanticModel(functionFn, resolvedOwner, compilationOwner);
             LayerContext tempContext = new TypeScriptLayerContext((TypeScriptProgram)context.Program);
             int start = tempContext.DepthClass;
             int startFn = tempContext.DepthFunction;
@@ -2762,6 +2795,20 @@ namespace cs2.ts {
                 return false;
             }
             IMethodSymbol method = GetInvocationMethodSymbol(semantic, invocationExpression);
+            if (invocationExpression.ArgumentList.Arguments.Count == 1 && method?.IsStatic == true
+                && (method.ContainingType.SpecialType == SpecialType.System_Double || method.ContainingType.SpecialType == SpecialType.System_Single)
+                && (method.Name == "IsNaN" || method.Name == "IsInfinity")) {
+                // CLR floating-point classification has no coercion and evaluates its argument once.
+                lines.Add(method.Name == "IsNaN" ? "Number.isNaN(" : "(Math.abs(");
+                int classDepth = context.DepthClass;
+                ExpressionResult argument = ProcessExpression(semantic, context, invocationExpression.ArgumentList.Arguments[0].Expression, lines);
+                context.PopClass(classDepth);
+                lines.Add(method.Name == "IsNaN" ? ")" : ") === Infinity)");
+                result = new ExpressionResult(true, VariablePath.Unknown, VariableUtil.GetVarType(method.ReturnType));
+                result.BeforeLines = argument.BeforeLines;
+                return true;
+            }
+
             MemberAccessExpressionSyntax numericMemberAccess = invocationExpression.Expression as MemberAccessExpressionSyntax;
             ITypeSymbol invocationReceiverType = numericMemberAccess != null
                 ? semantic.GetTypeInfo(numericMemberAccess.Expression).Type
@@ -4349,6 +4396,42 @@ namespace cs2.ts {
                 return TryAppendPatternCondition(semantic, context, parenthesizedPattern.Pattern, targetIdentifier, lines, out declaredVariable);
             }
 
+            if (pattern is BinaryPatternSyntax binaryPattern) {
+                string operation;
+                if (binaryPattern.IsKind(SyntaxKind.AndPattern)) operation = " && ";
+                else if (binaryPattern.IsKind(SyntaxKind.OrPattern)) operation = " || ";
+                else return false;
+                var left = new List<string>();
+                var right = new List<string>();
+                if (!TryAppendPatternCondition(semantic, context, binaryPattern.Left, targetIdentifier, left, out string leftVariable)
+                    || !string.IsNullOrWhiteSpace(leftVariable)
+                    || !TryAppendPatternCondition(semantic, context, binaryPattern.Right, targetIdentifier, right, out string rightVariable)
+                    || !string.IsNullOrWhiteSpace(rightVariable)) return false;
+                lines.Add("("); lines.AddRange(left); lines.Add(operation); lines.AddRange(right); lines.Add(")");
+                return true;
+            }
+
+            if (pattern is RelationalPatternSyntax relationalPattern) {
+                if (!(semantic.GetOperation(relationalPattern) is Microsoft.CodeAnalysis.Operations.IRelationalPatternOperation relation)) return false;
+                ITypeSymbol inputType = relation.InputType;
+                if (inputType is INamedTypeSymbol nullableType && nullableType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+                    inputType = nullableType.TypeArguments[0];
+                if (inputType == null || (inputType.SpecialType != SpecialType.System_Char && !IsNumericSpecialType(inputType.SpecialType))) return false;
+                ITypeSymbol constantType = semantic.GetTypeInfo(relationalPattern.Expression).Type;
+                if (constantType == null) return false;
+                bool character = constantType.SpecialType == SpecialType.System_Char;
+                if (!character && !IsNumericSpecialType(constantType.SpecialType)) return false;
+                string operation = relationalPattern.OperatorToken.Text;
+                if (operation != "<" && operation != ">" && operation != "<=" && operation != ">=") return false;
+                lines.Add("(typeof " + targetIdentifier + (character ? " === \"string\" && " + targetIdentifier + ".length === 1 && " : " === \"number\" && "));
+                lines.Add(targetIdentifier + " " + operation + " ");
+                int constantDepth = context.DepthClass;
+                ProcessExpression(semantic, context, relationalPattern.Expression, lines);
+                context.PopClass(constantDepth);
+                lines.Add(")");
+                return true;
+            }
+
             if (pattern is ConstantPatternSyntax constantPattern) {
                 ISymbol constantSymbol = semantic.GetSymbolInfo(constantPattern.Expression).Symbol;
                 if (constantSymbol is INamedTypeSymbol constantType) {
@@ -5050,7 +5133,9 @@ namespace cs2.ts {
                     start = context.AddClass(returnClass);
                 }
             } else {
-                throw new NotImplementedException();
+                var location = simpleLambda.GetLocation().GetLineSpan();
+                string convertedType = type.ConvertedType == null ? "<null>" : type.ConvertedType.ToDisplayString();
+                throw new NotSupportedException($"Lambda delegate type unavailable for {context.GetCurrentClass()?.Name}.{context.GetCurrentFunction()?.Function.Name} at {location.Path}:{location.StartLinePosition.Line + 1}; converted type '{convertedType}'.");
             }
 
             bool isAsync = false;

@@ -12,6 +12,7 @@ namespace cs2.ts {
             new TypeScriptRuntimeRequirementDefinition("WebUtility", "./system/net/web-utility"),
             new TypeScriptRuntimeRequirementDefinition("DBNull", "./system/dbnull"),
             // system
+            new TypeScriptRuntimeRequirementDefinition("Uri", "./system/uri"),
             new TypeScriptRuntimeRequirementDefinition("InvalidOperationException", "./system/invalid-operation.exception"),
             new TypeScriptRuntimeRequirementDefinition("UnauthorizedAccessException", "./system/unauthorized-access.exception"),
             new TypeScriptRuntimeRequirementDefinition("KeyNotFoundException", "./system/collections/generic/key-not-found.exception"),

@@ -348,7 +348,7 @@ namespace cs2.ts {
                     int startFn = context.DepthFunction;
                     context.AddClass(cl);
                     context.AddFunction(new FunctionStack(arrowFn));
-                    Conversion.ProcessExpression(cl.Semantic, context, var.ArrowExpression, lines);
+                    Conversion.ProcessExpression(TypeScriptFunction.ResolveSyntaxSemanticModel(cl.Semantic, var.ArrowExpression, cl.Name + "." + var.Name), context, var.ArrowExpression, lines);
                     context.PopClass(start);
                     context.PopFunction(startFn);
 
@@ -435,7 +435,7 @@ namespace cs2.ts {
 
             int start = context.DepthClass;
             context.AddClass(cl);
-            ExpressionResult result = Conversion.ProcessExpression(cl.Semantic, context, expression, expressionLines);
+            ExpressionResult result = Conversion.ProcessExpression(TypeScriptFunction.ResolveSyntaxSemanticModel(cl.Semantic, expression, cl.Name), context, expression, expressionLines);
             context.PopClass(start);
 
             string expressionText = string.Concat(expressionLines);
@@ -586,9 +586,9 @@ namespace cs2.ts {
                     context.AddFunction(new FunctionStack(fn));
 
                     if (fn.ArrowExpression != null) {
-                        Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, lines);
+                        Conversion.ProcessArrowExpressionClause(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.ArrowExpression, lines);
                     } else if (fn.RawBlock != null) {
-                        Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, lines);
+                        Conversion.ProcessBlock(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.RawBlock, lines);
                     }
 
                     context.PopClass(start);
@@ -687,9 +687,9 @@ namespace cs2.ts {
                 context.AddFunction(new FunctionStack(fn));
 
                 if (fn.ArrowExpression != null) {
-                    Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, lines);
+                    Conversion.ProcessArrowExpressionClause(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.ArrowExpression, lines);
                 } else if (fn.RawBlock != null) {
-                    Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, lines);
+                    Conversion.ProcessBlock(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.RawBlock, lines);
                 }
 
                 context.PopClass(start);
@@ -730,15 +730,15 @@ namespace cs2.ts {
                 var arguments = fn.ConstructorInitializer.ArgumentList.Arguments;
                 for (int i = 0; i < arguments.Count; i++) {
                     int startArg = context.DepthClass;
-                    Conversion.ProcessExpression(cl.Semantic, context, arguments[i].Expression, new List<string>());
+                    Conversion.ProcessExpression(TypeScriptFunction.ResolveSyntaxSemanticModel(cl.Semantic, arguments[i].Expression, cl.Name + "." + fn.Name), context, arguments[i].Expression, new List<string>());
                     context.PopClass(startArg);
                 }
             }
 
             if (fn.ArrowExpression != null) {
-                Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, new List<string>());
+                Conversion.ProcessArrowExpressionClause(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.ArrowExpression, new List<string>());
             } else if (fn.RawBlock != null) {
-                Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, new List<string>());
+                Conversion.ProcessBlock(TypeScriptFunction.ResolveFunctionSemanticModel(fn, cl, cl.Semantic), context, fn.RawBlock, new List<string>());
             }
 
             context.PopClass(start);
@@ -858,7 +858,7 @@ namespace cs2.ts {
             for (int i = 0; i < arguments.Count; i++) {
                 List<string> exprLines = new List<string>();
                 int startArg = context.DepthClass;
-                ExpressionResult result = Conversion.ProcessExpression(cl.Semantic, context, arguments[i].Expression, exprLines);
+                ExpressionResult result = Conversion.ProcessExpression(TypeScriptFunction.ResolveSyntaxSemanticModel(cl.Semantic, arguments[i].Expression, cl.Name + "." + fn.Name), context, arguments[i].Expression, exprLines);
                 context.PopClass(startArg);
 
                 if (result.BeforeLines != null && result.BeforeLines.Count > 0) {

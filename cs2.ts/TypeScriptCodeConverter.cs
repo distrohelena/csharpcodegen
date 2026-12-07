@@ -917,8 +917,25 @@ namespace cs2.ts {
             } while (changed && guard < program.Classes.Count);
 
             for (int i = 0; i < program.Classes.Count; i++) {
+                if (IsProvidedByAnotherModule(program.Classes[i])) {
+                    continue;
+                }
                 ClassEmitter.EmitClass(program.Classes[i], writer);
             }
+        }
+
+        /// <summary>
+        /// Tells whether a class comes from an assembly the options declare external: it took part in the whole
+        /// analysis above, and another generated module emits its declaration.
+        /// </summary>
+        /// <param name="cl">The analysed class about to be emitted.</param>
+        /// <returns>True when the declaration must be left out of this module.</returns>
+        bool IsProvidedByAnotherModule(ConversionClass cl) {
+            if (conversionOptions.ExternalAssemblies.Count == 0) {
+                return false;
+            }
+            string assembly = (cl?.TypeSymbol as INamedTypeSymbol)?.ContainingAssembly?.Name;
+            return assembly != null && conversionOptions.ExternalAssemblies.Contains(assembly);
         }
 
         /// <summary>

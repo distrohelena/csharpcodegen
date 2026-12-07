@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include=".net.ts\system\uri.ts"><CopyToOutputDirectory>Always</CopyToOutputDirectory></None>
     <None Include=".net.ts\system\net\web-utility.ts"><CopyToOutputDirectory>Always</CopyToOutputDirectory></None>
     <None Include=".net.ts\system\dbnull.ts"><CopyToOutputDirectory>Always</CopyToOutputDirectory></None>
     <None Include=".net.ts\system\collections\generic\key-not-found.exception.ts">
