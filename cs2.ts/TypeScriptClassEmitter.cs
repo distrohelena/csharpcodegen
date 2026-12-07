@@ -77,7 +77,7 @@ namespace cs2.ts {
                 return;
             }
 
-            if (cl.IsNative) {
+            if (cl.IsNative || ConversionOptions.ExternalAssemblies.Contains(cl.TypeSymbol?.ContainingAssembly?.Name)) {
                 return;
             }
 

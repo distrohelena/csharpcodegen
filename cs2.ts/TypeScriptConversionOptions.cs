@@ -36,6 +36,9 @@ namespace cs2.ts {
         /// </summary>
         public bool EmitStrictTsConfig { get; set; }
 
+        /// <summary>Assemblies analyzed for binding whose declarations are supplied by another output module.</summary>
+        public HashSet<string> ExternalAssemblies { get; set; } = new(StringComparer.Ordinal);
+
         /// <summary>
         /// Extra runtime requirements a driver supplies on top of the built-in catalog. Each maps a C#
         /// type name to a hand-written runtime module so the emitter IMPORTS it (as a native class)
@@ -52,6 +55,7 @@ namespace cs2.ts {
         public TypeScriptConversionOptions Clone() {
             return new TypeScriptConversionOptions {
                 Reflection = Reflection.Clone(),
+                ExternalAssemblies = new HashSet<string>(ExternalAssemblies, StringComparer.Ordinal),
                 AdditionalPreprocessorSymbols = new List<string>(AdditionalPreprocessorSymbols),
                 RuntimeImportPath = RuntimeImportPath,
                 IncludeProjectDefinedPreprocessorSymbols = IncludeProjectDefinedPreprocessorSymbols,
