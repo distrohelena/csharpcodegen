@@ -17,6 +17,12 @@ namespace cs2.ts.tests {
             Assert.Contains(TypeScriptRuntimeRequirementCatalog.BaseRequirements, row => row.Name == "DBNull" && row.Path == "./system/dbnull");
         }
 
+        /// <summary>URI decoding in generated notification routes must bind to a runtime implementation.</summary>
+        [Fact]
+        public void RegistersUriDataDecoder() {
+            Assert.Contains(TypeScriptRuntimeRequirementCatalog.BaseRequirements, row => row.Name == "Uri" && row.Path == "./system/uri");
+        }
+
         /// <summary>Compares every BMP unit plus malformed and valid surrogate sequences with .NET HTML encoding.</summary>
         [Fact]
         public void RuntimeMatchesDotNetHtmlEncodingAndDatabaseNullIdentity() {
