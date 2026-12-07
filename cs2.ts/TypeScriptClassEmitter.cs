@@ -283,7 +283,7 @@ namespace cs2.ts {
                     ass = ass.Replace("=>", "").Trim();
                     assignment = $" = {ass}";
                 } else if (var.AssignmentExpression != null) {
-                    assignment = $" = {BuildAssignmentExpression(cl, var.AssignmentExpression)}";
+                    assignment = $" = {BuildAssignmentExpression(cl, var)}";
                 }
 
                 string definiteAssignment = string.IsNullOrEmpty(assignment) && !var.IsStatic ? "!" : string.Empty;
@@ -348,7 +348,7 @@ namespace cs2.ts {
                     int startFn = context.DepthFunction;
                     context.AddClass(cl);
                     context.AddFunction(new FunctionStack(arrowFn));
-                    Conversion.ProcessExpression(cl.Semantic, context, var.ArrowExpression, lines);
+                    Conversion.ProcessExpression(var.Semantic ?? cl.Semantic, context, var.ArrowExpression, lines);
                     context.PopClass(start);
                     context.PopFunction(startFn);
 
@@ -365,6 +365,7 @@ namespace cs2.ts {
                         ConversionFunction fn = new ConversionFunction();
                         fn.Name = $"get_{var.Name}";
 
+                        fn.Semantic = var.Semantic;
                         fn.RawBlock = var.GetBlock;
 
                         writer.WriteLine($"{access}{isStatic} get {var.Name}(): {type} {{".TrimStart());
@@ -382,6 +383,7 @@ namespace cs2.ts {
                         fn.InParameters.Add(value);
                         fn.Name = $"set_{var.Name}";
 
+                        fn.Semantic = var.Semantic;
                         fn.RawBlock = var.SetBlock;
 
                         writer.WriteLine($"{access}{isStatic} set {var.Name}(value: {type}) {{".TrimStart());
@@ -415,6 +417,7 @@ namespace cs2.ts {
             var function = new ConversionFunction {
                 Name = $"{accessorName}_{variable.Name}",
                 RawBlock = block,
+                Semantic = variable.Semantic,
                 ReturnType = new VariableType(VariableDataType.Void)
             };
             function.InParameters.Add(new ConversionVariable {
@@ -429,13 +432,13 @@ namespace cs2.ts {
             writer.Write("}");
         }
 
-        string BuildAssignmentExpression(ConversionClass cl, ExpressionSyntax expression) {
+        string BuildAssignmentExpression(ConversionClass cl, ConversionVariable variable) {
             List<string> expressionLines = new List<string>();
             TypeScriptLayerContext context = new TypeScriptLayerContext(TypeScriptProgram);
 
             int start = context.DepthClass;
             context.AddClass(cl);
-            ExpressionResult result = Conversion.ProcessExpression(cl.Semantic, context, expression, expressionLines);
+            ExpressionResult result = Conversion.ProcessExpression(variable.Semantic ?? cl.Semantic, context, variable.AssignmentExpression, expressionLines);
             context.PopClass(start);
 
             string expressionText = string.Concat(expressionLines);
@@ -586,9 +589,9 @@ namespace cs2.ts {
                     context.AddFunction(new FunctionStack(fn));
 
                     if (fn.ArrowExpression != null) {
-                        Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, lines);
+                        Conversion.ProcessArrowExpressionClause(fn.Semantic ?? cl.Semantic, context, fn.ArrowExpression, lines);
                     } else if (fn.RawBlock != null) {
-                        Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, lines);
+                        Conversion.ProcessBlock(fn.Semantic ?? cl.Semantic, context, fn.RawBlock, lines);
                     }
 
                     context.PopClass(start);
@@ -687,9 +690,9 @@ namespace cs2.ts {
                 context.AddFunction(new FunctionStack(fn));
 
                 if (fn.ArrowExpression != null) {
-                    Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, lines);
+                    Conversion.ProcessArrowExpressionClause(fn.Semantic ?? cl.Semantic, context, fn.ArrowExpression, lines);
                 } else if (fn.RawBlock != null) {
-                    Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, lines);
+                    Conversion.ProcessBlock(fn.Semantic ?? cl.Semantic, context, fn.RawBlock, lines);
                 }
 
                 context.PopClass(start);
@@ -730,15 +733,15 @@ namespace cs2.ts {
                 var arguments = fn.ConstructorInitializer.ArgumentList.Arguments;
                 for (int i = 0; i < arguments.Count; i++) {
                     int startArg = context.DepthClass;
-                    Conversion.ProcessExpression(cl.Semantic, context, arguments[i].Expression, new List<string>());
+                    Conversion.ProcessExpression(fn.Semantic ?? cl.Semantic, context, arguments[i].Expression, new List<string>());
                     context.PopClass(startArg);
                 }
             }
 
             if (fn.ArrowExpression != null) {
-                Conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, new List<string>());
+                Conversion.ProcessArrowExpressionClause(fn.Semantic ?? cl.Semantic, context, fn.ArrowExpression, new List<string>());
             } else if (fn.RawBlock != null) {
-                Conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, new List<string>());
+                Conversion.ProcessBlock(fn.Semantic ?? cl.Semantic, context, fn.RawBlock, new List<string>());
             }
 
             context.PopClass(start);
@@ -858,7 +861,7 @@ namespace cs2.ts {
             for (int i = 0; i < arguments.Count; i++) {
                 List<string> exprLines = new List<string>();
                 int startArg = context.DepthClass;
-                ExpressionResult result = Conversion.ProcessExpression(cl.Semantic, context, arguments[i].Expression, exprLines);
+                ExpressionResult result = Conversion.ProcessExpression(fn.Semantic ?? cl.Semantic, context, arguments[i].Expression, exprLines);
                 context.PopClass(startArg);
 
                 if (result.BeforeLines != null && result.BeforeLines.Count > 0) {

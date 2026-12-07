@@ -32,9 +32,9 @@ namespace cs2.ts {
             context.AddFunction(new FunctionStack(fn));
 
             if (fn.ArrowExpression != null) {
-                conversion.ProcessArrowExpressionClause(cl.Semantic, context, fn.ArrowExpression, lines);
+                conversion.ProcessArrowExpressionClause(fn.Semantic ?? cl.Semantic, context, fn.ArrowExpression, lines);
             } else if (fn.RawBlock != null) {
-                conversion.ProcessBlock(cl.Semantic, context, fn.RawBlock, lines);
+                conversion.ProcessBlock(fn.Semantic ?? cl.Semantic, context, fn.RawBlock, lines);
             }
 
             context.PopClass(start);

@@ -31,6 +31,17 @@ namespace cs2.ts.tests {
             CompileAndRun(output);
         }
 
+        /// <summary>Partial class methods bind against the source file that actually declares their bodies.</summary>
+        [Fact]
+        public void MethodFromSecondPartialFileUsesItsOwnSemanticModel() {
+            var first = RoslynTestHelper.CreateCompilation("partial class C {}");
+            var second = RoslynTestHelper.CreateCompilation("partial class C { int M(bool ready) { if (!ready) return 0; return 1; } }");
+            var type = new ConversionClass { Name = "C", Semantic = first.Model };
+            var method = new ConversionFunction { Name = "M", Semantic = second.Model, RawBlock = RoslynTestHelper.GetMethodByName(second.Root, "M").Body };
+            var harness = TsProcessorTestHarness.Create();
+            Assert.Contains("ready", string.Concat(method.WriteLines(harness.Processor, harness.Program, type)));
+        }
+
         /// <summary>Uses structural casts for framework interfaces that have no emitted TypeScript declaration.</summary>
         [Fact]
         public void FrameworkInterfacePatternDoesNotReferenceMissingType() {

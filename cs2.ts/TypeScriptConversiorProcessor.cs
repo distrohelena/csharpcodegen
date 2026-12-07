@@ -2500,7 +2500,7 @@ namespace cs2.ts {
                 return;
             }
 
-            SemanticModel resolvedSemantic = resolvedOwner.Semantic ?? semantic;
+            SemanticModel resolvedSemantic = functionFn.Semantic ?? resolvedOwner.Semantic ?? semantic;
             LayerContext tempContext = new TypeScriptLayerContext((TypeScriptProgram)context.Program);
             int start = tempContext.DepthClass;
             int startFn = tempContext.DepthFunction;
