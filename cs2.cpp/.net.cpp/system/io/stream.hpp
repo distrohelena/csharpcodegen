@@ -51,6 +51,30 @@ public:
     virtual size_t Position() const = 0;
     virtual void SetPosition(size_t value) = 0;
 
+    /// <summary>Dispatches the managed CanRead getter through the stream's native virtual contract.</summary>
+    virtual bool get_CanRead() const { return CanRead(); }
+
+    /// <summary>Dispatches the managed CanWrite getter through the stream's native virtual contract.</summary>
+    virtual bool get_CanWrite() const { return CanWrite(); }
+
+    /// <summary>Dispatches the managed CanSeek getter through the stream's native virtual contract.</summary>
+    virtual bool get_CanSeek() const { return CanSeek(); }
+
+    /// <summary>Returns the stream length using the signed managed Int64 property contract.</summary>
+    virtual int64_t get_Length() const { return static_cast<int64_t>(Length()); }
+
+    /// <summary>Returns the stream position using the signed managed Int64 property contract.</summary>
+    virtual int64_t get_Position() const { return static_cast<int64_t>(Position()); }
+
+    /// <summary>Validates a managed stream position before dispatching to the native virtual setter.</summary>
+    /// <param name="value">Nonnegative byte position requested by managed code.</param>
+    virtual void set_Position(int64_t value) {
+        if (value < 0) {
+            he_cpp_raise(ArgumentOutOfRangeException("Stream position must not be negative."));
+        }
+        SetPosition(static_cast<size_t>(value));
+    }
+
     // Default Implementation for Timeout (Exception-like behavior)
     virtual bool CanTimeout() const { return false; }
 

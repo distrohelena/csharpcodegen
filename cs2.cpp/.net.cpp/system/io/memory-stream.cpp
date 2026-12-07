@@ -5,6 +5,9 @@
 // Constructor
 MemoryStream::MemoryStream() : buffer(), position(0), writable(true) {}
 
+/// <summary>Shares byte-array initialization with the writable overload required by MemoryStream(byte[]).</summary>
+MemoryStream::MemoryStream(Array<uint8_t>* data) : MemoryStream(data, true) {}
+
 MemoryStream::MemoryStream(Array<uint8_t>* data, bool writable)
     : buffer(), position(0), writable(writable) {
     if (data != nullptr && data->Length > 0 && data->Data != nullptr) {

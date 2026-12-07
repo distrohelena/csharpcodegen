@@ -2,6 +2,7 @@
 #include "../runtime/native_runtime.hpp"
 #include "../runtime/native_exceptions.hpp"
 #include "../runtime/native_algorithm.hpp"
+#include "../runtime/native_unicode.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -83,6 +84,115 @@ public:
         }
 
         return true;
+#endif
+    }
+
+    /// <summary>Parses NumberStyles.Float with the invariant provider into a fixed IEEE32 value, including managed nonfinite and range semantics.</summary>
+    /// <param name="text">Invariant decimal text or a managed NaN/Infinity token.</param>
+    /// <param name="value">Parsed value on success; positive zero on failure.</param>
+    /// <returns>True for a complete managed token, including overflow to infinity and underflow to signed zero.</returns>
+    static bool TryParseInvariantSingle(const HeCppString& text, float& value) {
+        value = 0.0f;
+#if HE_CPP_USE_STD_STRING
+        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "Single parsing requires IEEE32 float.");
+        if (TryParseSingleSpecialValue(text, value)) {
+            return true;
+        }
+        const char* begin = text.data();
+        const char* end = begin + text.size();
+        while (begin != end && IsNumberWhitespace(*begin)) {
+            ++begin;
+        }
+        if (begin != end && *begin == '+') {
+            ++begin;
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                return false;
+            }
+        }
+        const bool negative = begin != end && *begin == '-';
+        const char* firstDigit = begin + (negative ? 1 : 0);
+        if (firstDigit == end || !((*firstDigit >= '0' && *firstDigit <= '9') || *firstDigit == '.')) {
+            return false;
+        }
+        float parsed = 0.0f;
+        std::from_chars_result parsedResult = std::from_chars(begin, end, parsed, std::chars_format::general);
+        if (parsedResult.ec == std::errc::invalid_argument) {
+            return false;
+        }
+        const char* tail = parsedResult.ptr;
+        while (tail != end && IsNumberWhitespace(*tail)) {
+            ++tail;
+        }
+        while (tail != end && *tail == '\0') {
+            ++tail;
+        }
+        if (tail != end) {
+            return false;
+        }
+        if (parsedResult.ec == std::errc::result_out_of_range) {
+            parsed = IsSingleParseOverflow(begin, parsedResult.ptr) ? he_cpp_alg::Infinity<float>() : 0.0f;
+            value = negative ? -parsed : parsed;
+            return true;
+        }
+        value = parsed;
+        return true;
+#else
+        return he_cpp_raise_value<bool>(NotSupportedException("Invariant Single parsing requires hosted character conversion."));
+#endif
+    }
+
+    /// <summary>Parses NumberStyles.Float with the invariant provider into a fixed IEEE64 value, including managed nonfinite and range semantics.</summary>
+    /// <param name="text">Invariant decimal text or a managed NaN/Infinity token.</param>
+    /// <param name="value">Parsed value on success; positive zero on failure.</param>
+    /// <returns>True for a complete managed token, including overflow to infinity and underflow to signed zero.</returns>
+    static bool TryParseInvariantDouble(const HeCppString& text, double& value) {
+        value = 0.0;
+#if HE_CPP_USE_STD_STRING
+        static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559, "Double parsing requires IEEE64 double.");
+        if (TryParseDoubleSpecialValue(text, value)) {
+            return true;
+        }
+        if (text.empty()) { return false; }
+        const char* begin = text.data();
+        const char* end = begin + text.size();
+        while (begin != end && IsDoubleNumberWhitespace(*begin)) {
+            ++begin;
+        }
+        if (begin != end && *begin == '+') {
+            ++begin;
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                return false;
+            }
+        }
+        const bool negative = begin != end && *begin == '-';
+        const char* firstDigit = begin + (negative ? 1 : 0);
+        if (firstDigit == end || !((*firstDigit >= '0' && *firstDigit <= '9') || *firstDigit == '.')) {
+            return false;
+        }
+        double parsed = 0.0;
+        std::from_chars_result parsedResult = std::from_chars(begin, end, parsed, std::chars_format::general);
+        if (parsedResult.ec == std::errc::invalid_argument) {
+            return false;
+        }
+        const char* tail = parsedResult.ptr;
+        while (tail != end && IsDoubleNumberWhitespace(*tail)) {
+            ++tail;
+        }
+        while (tail != end && *tail == '\0') {
+            ++tail;
+        }
+        if (tail != end) {
+            return false;
+        }
+        if (parsedResult.ec == std::errc::result_out_of_range) {
+            parsed = IsDoubleParseOverflow(begin, parsedResult.ptr) ? he_cpp_alg::Infinity<double>() : 0.0;
+            value = negative ? -parsed : parsed;
+            return true;
+        }
+        value = parsed;
+        return true;
+#else
+        return he_cpp_raise_value<bool>(NotSupportedException("Invariant Double parsing requires hosted character conversion."));
 #endif
     }
 
@@ -457,6 +567,246 @@ public:
     }
 
 private:
+    /// <summary>Recognizes the ASCII whitespace permitted around NumberStyles.Float decimal numbers.</summary>
+    /// <param name="value">Native text byte to inspect.</param>
+    /// <returns>True for a space or horizontal/vertical ASCII whitespace.</returns>
+    static bool IsNumberWhitespace(char value) {
+        return value == ' ' || (value >= '\t' && value <= '\r');
+    }
+
+    /// <summary>Recognizes managed Unicode whitespace while trimming special floating-point symbols.</summary>
+    /// <param name="value">Decoded Unicode scalar to inspect.</param>
+    /// <returns>True for the Unicode White_Space characters accepted by managed symbol trimming.</returns>
+    static bool IsSingleSymbolWhitespace(uint32_t value) {
+        return value == 0x20 || (value >= 0x09 && value <= 0x0d) || value == 0x85 || value == 0xa0 ||
+            value == 0x1680 || (value >= 0x2000 && value <= 0x200a) || value == 0x2028 || value == 0x2029 ||
+            value == 0x202f || value == 0x205f || value == 0x3000;
+    }
+
+    /// <summary>Compares an exact text slice with an ASCII invariant symbol using ordinal case folding.</summary>
+    /// <param name="begin">First native byte of the candidate token.</param>
+    /// <param name="end">One byte past the token.</param>
+    /// <param name="symbol">Lowercase NUL-terminated invariant symbol.</param>
+    /// <returns>True when the entire slice matches the symbol.</returns>
+    static bool IsSingleSymbol(const char* begin, const char* end, const char* symbol) {
+        while (begin != end && *symbol != '\0') {
+            char value = *begin++;
+            if (value >= 'A' && value <= 'Z') {
+                value = static_cast<char>(value + ('a' - 'A'));
+            }
+            if (value != *symbol++) {
+                return false;
+            }
+        }
+        return begin == end && *symbol == '\0';
+    }
+
+    /// <summary>Parses the managed NaN and Infinity spellings without accepting C/C++ abbreviations or NaN payload syntax.</summary>
+    /// <param name="text">Native UTF8 text whose symbol whitespace follows managed Unicode trimming.</param>
+    /// <param name="value">Receives the recognized nonfinite value.</param>
+    /// <returns>True only for a complete optionally signed managed special symbol.</returns>
+    static bool TryParseSingleSpecialValue(const HeCppString& text, float& value) {
+        size_t first = text.size();
+        size_t last = 0;
+        size_t offset = 0;
+        while (offset < text.size()) {
+            const size_t start = offset;
+            const uint32_t point = HeCppUnicode::Decode(text.data(), text.size(), offset);
+            if (!IsSingleSymbolWhitespace(point)) {
+                if (first == text.size()) {
+                    first = start;
+                }
+                last = offset;
+            }
+        }
+        if (first == text.size()) {
+            return false;
+        }
+        const char* begin = text.data() + first;
+        const char* end = text.data() + last;
+        const bool negative = *begin == '-';
+        if (*begin == '+' || negative) {
+            ++begin;
+        }
+        if (IsSingleSymbol(begin, end, "nan")) {
+            value = he_cpp_alg::QuietNaN<float>();
+            return true;
+        }
+        if (IsSingleSymbol(begin, end, "infinity")) {
+            value = negative ? -he_cpp_alg::Infinity<float>() : he_cpp_alg::Infinity<float>();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Distinguishes decimal overflow from underflow after the native parser has validated an out-of-range token.</summary>
+    /// <param name="begin">First byte of the signed decimal token.</param>
+    /// <param name="end">One byte past the validated token.</param>
+    /// <returns>True for magnitude overflow; false for underflow or an all-zero mantissa.</returns>
+    static bool IsSingleParseOverflow(const char* begin, const char* end) {
+        if (begin != end && *begin == '-') {
+            ++begin;
+        }
+        int64_t digits = 0;
+        int64_t decimalPosition = -1;
+        int64_t firstNonzero = -1;
+        while (begin != end && *begin != 'e' && *begin != 'E') {
+            const char value = *begin++;
+            if (value == '.') {
+                decimalPosition = digits;
+            } else {
+                if (value != '0' && firstNonzero < 0) {
+                    firstNonzero = digits;
+                }
+                ++digits;
+            }
+        }
+        if (firstNonzero < 0) {
+            return false;
+        }
+        if (decimalPosition < 0) {
+            decimalPosition = digits;
+        }
+        int64_t exponent = 0;
+        bool negativeExponent = false;
+        if (begin != end) {
+            ++begin;
+            negativeExponent = begin != end && *begin == '-';
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                ++begin;
+            }
+            const int64_t limit = std::numeric_limits<int64_t>::max() / 4;
+            while (begin != end) {
+                const int64_t digit = *begin++ - '0';
+                exponent = exponent <= (limit - digit) / 10 ? exponent * 10 + digit : limit;
+            }
+        }
+        if (negativeExponent) {
+            exponent = -exponent;
+        }
+        return decimalPosition - firstNonzero - 1 + exponent >= 0;
+    }
+
+    /// <summary>Recognizes the ASCII whitespace permitted around NumberStyles.Float decimal numbers.</summary>
+    /// <param name="value">Native text byte to inspect.</param>
+    /// <returns>True for a space or horizontal/vertical ASCII whitespace.</returns>
+    static bool IsDoubleNumberWhitespace(char value) {
+        return value == ' ' || (value >= '\t' && value <= '\r');
+    }
+
+    /// <summary>Recognizes managed Unicode whitespace while trimming special doubleing-point symbols.</summary>
+    /// <param name="value">Decoded Unicode scalar to inspect.</param>
+    /// <returns>True for the Unicode White_Space characters accepted by managed symbol trimming.</returns>
+    static bool IsDoubleSymbolWhitespace(uint32_t value) {
+        return value == 0x20 || (value >= 0x09 && value <= 0x0d) || value == 0x85 || value == 0xa0 ||
+            value == 0x1680 || (value >= 0x2000 && value <= 0x200a) || value == 0x2028 || value == 0x2029 ||
+            value == 0x202f || value == 0x205f || value == 0x3000;
+    }
+
+    /// <summary>Compares an exact text slice with an ASCII invariant symbol using ordinal case folding.</summary>
+    /// <param name="begin">First native byte of the candidate token.</param>
+    /// <param name="end">One byte past the token.</param>
+    /// <param name="symbol">Lowercase NUL-terminated invariant symbol.</param>
+    /// <returns>True when the entire slice matches the symbol.</returns>
+    static bool IsDoubleSymbol(const char* begin, const char* end, const char* symbol) {
+        while (begin != end && *symbol != '\0') {
+            char value = *begin++;
+            if (value >= 'A' && value <= 'Z') {
+                value = static_cast<char>(value + ('a' - 'A'));
+            }
+            if (value != *symbol++) {
+                return false;
+            }
+        }
+        return begin == end && *symbol == '\0';
+    }
+
+    /// <summary>Parses the managed NaN and Infinity spellings without accepting C/C++ abbreviations or NaN payload syntax.</summary>
+    /// <param name="text">Native UTF8 text whose symbol whitespace follows managed Unicode trimming.</param>
+    /// <param name="value">Receives the recognized nonfinite value.</param>
+    /// <returns>True only for a complete optionally signed managed special symbol.</returns>
+    static bool TryParseDoubleSpecialValue(const HeCppString& text, double& value) {
+        size_t first = text.size();
+        size_t last = 0;
+        size_t offset = 0;
+        while (offset < text.size()) {
+            const size_t start = offset;
+            const uint32_t point = HeCppUnicode::Decode(text.data(), text.size(), offset);
+            if (!IsDoubleSymbolWhitespace(point)) {
+                if (first == text.size()) {
+                    first = start;
+                }
+                last = offset;
+            }
+        }
+        if (first == text.size()) {
+            return false;
+        }
+        const char* begin = text.data() + first;
+        const char* end = text.data() + last;
+        const bool negative = *begin == '-';
+        if (*begin == '+' || negative) {
+            ++begin;
+        }
+        if (IsDoubleSymbol(begin, end, "nan")) {
+            value = he_cpp_alg::QuietNaN<double>();
+            return true;
+        }
+        if (IsDoubleSymbol(begin, end, "infinity")) {
+            value = negative ? -he_cpp_alg::Infinity<double>() : he_cpp_alg::Infinity<double>();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Distinguishes decimal overflow from underflow after the native parser has validated an out-of-range token.</summary>
+    /// <param name="begin">First byte of the signed decimal token.</param>
+    /// <param name="end">One byte past the validated token.</param>
+    /// <returns>True for magnitude overflow; false for underflow or an all-zero mantissa.</returns>
+    static bool IsDoubleParseOverflow(const char* begin, const char* end) {
+        if (begin != end && *begin == '-') {
+            ++begin;
+        }
+        int64_t digits = 0;
+        int64_t decimalPosition = -1;
+        int64_t firstNonzero = -1;
+        while (begin != end && *begin != 'e' && *begin != 'E') {
+            const char value = *begin++;
+            if (value == '.') {
+                decimalPosition = digits;
+            } else {
+                if (value != '0' && firstNonzero < 0) {
+                    firstNonzero = digits;
+                }
+                ++digits;
+            }
+        }
+        if (firstNonzero < 0) {
+            return false;
+        }
+        if (decimalPosition < 0) {
+            decimalPosition = digits;
+        }
+        int64_t exponent = 0;
+        bool negativeExponent = false;
+        if (begin != end) {
+            ++begin;
+            negativeExponent = begin != end && *begin == '-';
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                ++begin;
+            }
+            const int64_t limit = std::numeric_limits<int64_t>::max() / 4;
+            while (begin != end) {
+                const int64_t digit = *begin++ - '0';
+                exponent = exponent <= (limit - digit) / 10 ? exponent * 10 + digit : limit;
+            }
+        }
+        if (negativeExponent) {
+            exponent = -exponent;
+        }
+        return decimalPosition - firstNonzero - 1 + exponent >= 0;
+    }
+
     /// <summary>
     /// Checks integral representability without depending on hosted C++20 utility helpers.
     /// </summary>
