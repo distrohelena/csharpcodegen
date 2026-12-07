@@ -73,11 +73,11 @@ namespace cs2.ts.util {
         /// <param name="type">The Roslyn symbol for the type being emitted.</param>
         /// <param name="tsClassIdentifier">The TypeScript class identifier.</param>
         /// <param name="options">Optional reflection overrides to apply.</param>
-        public static void EmitPrivateStaticReflectionField(TextWriter w, ITypeSymbol type, string tsClassIdentifier, ReflectionOptions options = null) {
+        public static void EmitPrivateStaticReflectionField(TextWriter w, ITypeSymbol type, string tsClassIdentifier, ReflectionOptions options = null, TypeScriptReachability reachability = null) {
             options = ResolveOptions(options);
             if (!options.EnableReflection) return;
             var fieldName = options.PrivateStaticFieldName;
-            var meta = BuildTypeMetadata(type);
+            var meta = BuildTypeMetadata(type, reachability: reachability);
             w.Write("static readonly ");
             w.Write(fieldName);
             w.Write(" = ");
@@ -123,11 +123,11 @@ namespace cs2.ts.util {
         /// <param name="type">The Roslyn symbol for the interface.</param>
         /// <param name="tsIdentifier">The TypeScript interface identifier.</param>
         /// <param name="options">Optional reflection overrides to apply.</param>
-        public static void EmitInterfaceNamespaceReflection(TextWriter w, INamedTypeSymbol type, string tsIdentifier, ReflectionOptions options = null) {
+        public static void EmitInterfaceNamespaceReflection(TextWriter w, INamedTypeSymbol type, string tsIdentifier, ReflectionOptions options = null, TypeScriptReachability reachability = null) {
             options = ResolveOptions(options);
             if (!options.EnableReflection) return;
             var fieldName = options.PrivateStaticFieldName;
-            var meta = BuildTypeMetadata(type);
+            var meta = BuildTypeMetadata(type, reachability: reachability);
             w.Write("export namespace ");
             w.Write(tsIdentifier);
             w.WriteLine(" {");
@@ -148,11 +148,11 @@ namespace cs2.ts.util {
         /// <param name="type">The Roslyn symbol for the type.</param>
         /// <param name="tsQualifiedName">The fully-qualified TypeScript identifier.</param>
         /// <param name="importIdent">The runtime import identifier to call.</param>
-        public static void EmitRegisterForType(TextWriter w, ITypeSymbol type, string tsQualifiedName, string importIdent = "registerType") {
+        public static void EmitRegisterForType(TextWriter w, ITypeSymbol type, string tsQualifiedName, string importIdent = "registerType", TypeScriptReachability reachability = null) {
             if (w == null) throw new ArgumentNullException(nameof(w));
             if (type == null) throw new ArgumentNullException(nameof(type));
             if (string.IsNullOrWhiteSpace(tsQualifiedName)) throw new ArgumentException("TS identifier required", nameof(tsQualifiedName));
-            var meta = BuildTypeMetadata(type);
+            var meta = BuildTypeMetadata(type, reachability: reachability);
             w.Write(importIdent);
             w.Write("(");
             w.Write(tsQualifiedName);
@@ -187,7 +187,7 @@ namespace cs2.ts.util {
         /// <param name="type">The Roslyn symbol for the type.</param>
         /// <param name="forEnum">Whether to force enum metadata output.</param>
         /// <returns>The populated metadata descriptor.</returns>
-        public static TypeMetadata BuildTypeMetadata(ITypeSymbol type, bool forEnum = false) {
+        public static TypeMetadata BuildTypeMetadata(ITypeSymbol type, bool forEnum = false, TypeScriptReachability reachability = null) {
             var name = type.Name;
             string ns = string.Empty;
             var containingNamespace = type.ContainingNamespace;
@@ -231,16 +231,16 @@ namespace cs2.ts.util {
             meta.Interfaces = type.Interfaces.Select(GetFullName).ToArray();
             meta.Attributes = BuildAttributes(type.GetAttributes());
             meta.Fields = type.GetMembers().OfType<IFieldSymbol>()
-                .Where(f => !f.IsImplicitlyDeclared && !f.IsConst)
+                .Where(f => !f.IsImplicitlyDeclared && !f.IsConst && reachability?.ShouldEmit(f) != false)
                 .Select(BuildField).ToArray();
             meta.Properties = type.GetMembers().OfType<IPropertySymbol>()
-                .Where(p => !p.IsImplicitlyDeclared)
+                .Where(p => !p.IsImplicitlyDeclared && reachability?.ShouldEmit(p) != false)
                 .Select(BuildProperty).ToArray();
             meta.Methods = type.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsImplicitlyDeclared)
+                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsImplicitlyDeclared && reachability?.ShouldEmit(m) != false)
                 .Select(BuildMethod).ToArray();
             meta.Constructors = type.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Constructor && !m.IsImplicitlyDeclared)
+                .Where(m => m.MethodKind == MethodKind.Constructor && !m.IsImplicitlyDeclared && reachability?.ShouldEmit(m) != false)
                 .Select(BuildMethod).ToArray();
 
             return meta;

@@ -36,6 +36,9 @@ namespace cs2.ts {
         /// </summary>
         public bool EmitStrictTsConfig { get; set; }
 
+        /// <summary>Optional closed-world reachability result shared by the output modules. Null emits the full program.</summary>
+        public TypeScriptReachability Reachability { get; set; }
+
         /// <summary>Assemblies analyzed for binding whose declarations are supplied by another output module.</summary>
         public HashSet<string> ExternalAssemblies { get; set; } = new(StringComparer.Ordinal);
 
@@ -55,6 +58,7 @@ namespace cs2.ts {
         public TypeScriptConversionOptions Clone() {
             return new TypeScriptConversionOptions {
                 Reflection = Reflection.Clone(),
+                Reachability = Reachability,
                 ExternalAssemblies = new HashSet<string>(ExternalAssemblies, StringComparer.Ordinal),
                 AdditionalPreprocessorSymbols = new List<string>(AdditionalPreprocessorSymbols),
                 RuntimeImportPath = RuntimeImportPath,

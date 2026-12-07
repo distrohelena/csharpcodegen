@@ -83,6 +83,8 @@ namespace cs2.ts {
 
             INamedTypeSymbol typeSymbol = cl.TypeSymbol as INamedTypeSymbol;
 
+            if (ConversionOptions.Reachability?.OmitDeclaration(typeSymbol) == true) return;
+
             bool emitReflection = ConversionOptions.Reflection.EnableReflection && typeSymbol != null;
             bool emitStaticReflection = emitReflection && ConversionOptions.Reflection.UseStaticReflectionCache;
             bool emitTrailingReflection = emitReflection && !ConversionOptions.Reflection.UseStaticReflectionCache;
@@ -119,7 +121,7 @@ namespace cs2.ts {
             if (emitStaticReflection && cl.DeclarationType != MemberDeclarationType.Interface &&
                 cl.DeclarationType != MemberDeclarationType.Delegate &&
                 cl.DeclarationType != MemberDeclarationType.Enum) {
-                TypeScriptReflectionEmitter.EmitPrivateStaticReflectionField(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection);
+                TypeScriptReflectionEmitter.EmitPrivateStaticReflectionField(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection, ConversionOptions.Reachability);
                 ReflectionTracker.NeedsTypeImport = true;
                 writer.WriteLine();
             }
@@ -131,11 +133,11 @@ namespace cs2.ts {
             writer.WriteLine("}");
             if (cl.DeclarationType == MemberDeclarationType.Interface) {
                 if (emitReflection && typeSymbol != null) {
-                    TypeScriptReflectionEmitter.EmitInterfaceNamespaceReflection(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection);
+                    TypeScriptReflectionEmitter.EmitInterfaceNamespaceReflection(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection, ConversionOptions.Reachability);
                     ReflectionTracker.NeedsMetadataImport = true;
                 }
             } else if (emitTrailingReflection && typeSymbol != null) {
-                TypeScriptReflectionEmitter.EmitRegisterForType(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection.RegisterTypeIdent);
+                TypeScriptReflectionEmitter.EmitRegisterForType(writer.Writer, typeSymbol, cl.Name, ConversionOptions.Reflection.RegisterTypeIdent, ConversionOptions.Reachability);
                 ReflectionTracker.NeedsTypeImport = true;
             }
             writer.WriteLine();
@@ -178,7 +180,7 @@ namespace cs2.ts {
             writer.WriteLine(";");
             if (emitReflection && typeSymbol != null) {
                 writer.WriteLine();
-                TypeScriptReflectionEmitter.EmitInterfaceNamespaceReflection(writer.Writer, typeSymbol, del.Remap, ConversionOptions.Reflection);
+                TypeScriptReflectionEmitter.EmitInterfaceNamespaceReflection(writer.Writer, typeSymbol, del.Remap, ConversionOptions.Reflection, ConversionOptions.Reachability);
                 ReflectionTracker.NeedsMetadataImport = true;
             }
             writer.WriteLine();
@@ -218,6 +220,13 @@ namespace cs2.ts {
         void EmitVariables(ConversionClass cl, TypeScriptOutputWriter writer) {
             for (int j = 0; j < cl.Variables.Count; j++) {
                 ConversionVariable var = cl.Variables[j];
+                if (ConversionOptions.Reachability != null && cl.TypeSymbol != null) {
+                    var members = cl.TypeSymbol.GetMembers(var.Name);
+                    if (members.Length > 0 && members.All(member => !ConversionOptions.Reachability.ShouldEmit(member))) {
+                        foreach (var member in members) ConversionOptions.Reachability.OmitDeclaration(member);
+                        continue;
+                    }
+                }
                 if (EmitVariable(cl, var, writer)) {
                     if (j != cl.Variables.Count - 1) {
                         writer.WriteLine();
@@ -998,7 +1007,7 @@ namespace cs2.ts {
         /// <param name="cl">The class being emitted.</param>
         /// <param name="writer">The output writer.</param>
         void EmitFunctions(ConversionClass cl, TypeScriptOutputWriter writer) {
-            var functions = cl.Functions.Where(c => !c.IsConstructor).ToList();
+            var functions = cl.Functions.Where(c => !c.IsConstructor && ConversionOptions.Reachability?.OmitDeclaration(c.MethodId) != true).ToList();
 
             for (int j = 0; j < functions.Count; j++) {
                 ConversionFunction fn = functions[j];
