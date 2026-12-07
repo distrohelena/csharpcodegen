@@ -7,7 +7,7 @@ namespace cs2.cpp {
     public static class CPPFeatureManifestWriter {
         /// <summary>Re-emits the single native feature manifest from an officially merged conversion report using the same producer as normal conversion.</summary>
         /// <param name="reportPath">Existing conversion report whose feature decisions already reflect all merged projects.</param>
-        /// <param name="outputFolder">Existing combined source tree with the overlay feature-config include; the two manifest files and feature config are written.</param>
+        /// <param name="outputFolder">Existing combined source tree with the shared feature-config include; the two manifest files and feature config are written.</param>
         /// <param name="featureCatalogPath">The validated feature catalog used by all contributing conversions.</param>
         /// <returns>The generated native manifest paths.</returns>
         public static IReadOnlyList<string> WriteFromConversionReport(string reportPath, string outputFolder, string featureCatalogPath) {
@@ -16,7 +16,7 @@ namespace cs2.cpp {
             string[] configLines = File.ReadAllLines(Path.Combine(outputFolder, CPPGeneratedConfigWriter.DefaultFileName));
             if (!configLines.Contains("#include \"runtime/feature_config.hpp\"", StringComparer.Ordinal)
                 || configLines.Any(line => line.StartsWith("#define HE_CPP_FEATURE_", StringComparison.Ordinal))) {
-                throw new InvalidOperationException("Combined feature emission requires the scene-code-modules config with separate feature definitions.");
+                throw new InvalidOperationException("Combined feature emission requires the shared config with separate feature definitions.");
             }
             CPPExternalFeatureCatalog catalog = CPPExternalFeatureCatalogLoader.LoadFromFile(featureCatalogPath);
             HashSet<string> knownFeatures = catalog.Features.Select(feature => feature.Id).ToHashSet(StringComparer.Ordinal);

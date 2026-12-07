@@ -83,13 +83,8 @@ namespace cs2.cpp {
 
             AppendAdditionalPreprocessorDefines(lines, options);
             CPPBuildUsageReport features = buildUsageReport ?? new CPPBuildUsageReport();
-            if (options.PlatformOptionValues != null && options.PlatformOptionValues.TryGetValue("scene-code-modules", out string rawModules)
-                && bool.TryParse(rawModules, out bool modulesEnabled) && modulesEnabled) {
-                WriteFeatureConfig(outputFolder, features);
-                lines.Add("#include \"runtime/feature_config.hpp\"");
-            } else {
-                AppendFeatureDefines(lines, features);
-            }
+            WriteFeatureConfig(outputFolder, features);
+            lines.Add("#include \"runtime/feature_config.hpp\"");
 
             foreach (CPPRuntimeRequirementDefinition requirement in registrar.RegisteredRequirements.OrderBy(requirement => requirement.Name, StringComparer.Ordinal)) {
                 lines.Add($"#define {requirement.ConfigDefineName} 1");
@@ -99,7 +94,7 @@ namespace cs2.cpp {
             return filePath;
         }
 
-        /// <summary>Writes the feature-only config included by overlay builds, allowing official report composition without altering target ABI options.</summary>
+        /// <summary>Writes the shared feature-only config for static and scene-module builds, allowing official report composition without altering target ABI options.</summary>
         /// <param name="outputFolder">Combined native source root or a newly converted project output.</param>
         /// <param name="buildUsageReport">Validated feature decisions from the same producer as the runtime manifest.</param>
         /// <returns>The generated feature config header path.</returns>
