@@ -41,6 +41,12 @@ public:
         return atomicLocation.fetch_add(value, std::memory_order_acq_rel) + value;
     }
 
+    /// <summary>Matches the generated ref-parameter name while preserving the same atomic compare/exchange operation.</summary>
+    template <typename T>
+    static T CompareExchange__ref0(T& location, T value, T comparand) {
+        return CompareExchange(location, value, comparand);
+    }
+
     template <typename T>
     static T CompareExchange(T& location, T value, T comparand) {
         std::atomic_ref<T> atomicLocation(location);

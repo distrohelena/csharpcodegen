@@ -283,6 +283,9 @@ done
 
 "$cxx" -std=c++20 -DHE_CPP_TEST_HOST -I"$fixture/hosted" -I"$runtime" \
     "$fixture/managed-unicode.cpp" -o "$output/managed-unicode"
+"$cxx" -std=c++20 -O2 -DHE_CPP_TEST_HOST -I"$fixture/hosted" -I"$runtime" \
+    "$fixture/string-builder-growth.cpp" -o "$output/string-builder-growth"
+"$output/string-builder-growth"
 "$output/managed-unicode"
 
 freestanding_flags="-std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -DHE_CPP_TEST_HOST"
@@ -291,6 +294,10 @@ freestanding_includes="-I$fixture/poison -I$fixture/freestanding -I$fixture -I$r
 "$cxx" $freestanding_flags -I"$fixture/freestanding" -I"$fixture" -I"$runtime" \
     "$fixture/managed-unicode.cpp" "$runtime/runtime/freestanding/freestanding_hooks_default.cpp" \
     -o "$output/managed-unicode-freestanding"
+"$cxx" $freestanding_flags -O2 -I"$fixture/freestanding" -I"$fixture" -I"$runtime" \
+    "$fixture/string-builder-growth.cpp" "$runtime/runtime/freestanding/freestanding_hooks_default.cpp" \
+    -o "$output/string-builder-growth-freestanding"
+"$output/string-builder-growth-freestanding"
 "$output/managed-unicode-freestanding"
 
 # Numeric formatting retains hosted output without hosted stdio/locale dependencies.

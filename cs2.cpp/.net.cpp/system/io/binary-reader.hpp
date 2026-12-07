@@ -11,9 +11,19 @@ class BinaryReader {
 private:
     Stream& stream;
     bool littleEndian;
+    /// <summary>Requires a borrowed stream before a generated pointer constructor dereferences it.</summary>
+    static Stream& RequireStream(Stream* value) { if (value == nullptr) { he_cpp_raise(ArgumentNullException()); } return *value; }
 
 public:
     explicit BinaryReader(Stream& s, bool isLittleEndian = true);
+    /// <summary>Accepts generated managed stream pointers without taking ownership.</summary>
+    explicit BinaryReader(Stream* s, bool isLittleEndian = true) : BinaryReader(RequireStream(s), isLittleEndian) {}
+    /// <summary>Exposes the stream borrowed by this reader.</summary>
+    Stream* get_BaseStream() { return &stream; }
+    /// <summary>Matches managed disposal; the surrounding owner deletes stream storage.</summary>
+    void Dispose() { Close(); }
+    /// <summary>Returns an independently owned managed array, shortened on EOF like BinaryReader.ReadBytes(int).</summary>
+    Array<uint8_t>* ReadBytes(int32_t count);
 
     void SetEndianness(bool isLittleEndian);
 

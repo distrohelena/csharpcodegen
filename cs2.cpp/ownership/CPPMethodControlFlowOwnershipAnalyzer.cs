@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -155,7 +156,55 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
             plansByLocal,
             outputStates,
             diagnostics);
+        AddCatchParameterTransferTransitions(methodDeclaration, semanticModel, summaries, declarations, plansByLocal, transitions);
         AddScopeCleanupTransitions(controlFlowGraph, declarations, outputStates, transitions);
+    }
+
+    /// <summary>
+    /// Records guarded-local transfers in catch statements whose CFG entry has no ordinary predecessor.
+    /// The runtime ownership flag preserves exceptional-path state without inventing normal-flow catch inputs.
+    /// </summary>
+    /// <param name="methodDeclaration">Containing method whose own catch statements are inspected.</param>
+    /// <param name="semanticModel">Semantic model resolving actual invocation parameters.</param>
+    /// <param name="summaries">Source and metadata ownership contracts for call boundaries.</param>
+    /// <param name="declarations">Ownership-relevant declarations keyed by their exact local symbols.</param>
+    /// <param name="plansByLocal">Plans identifying locals with runtime cleanup guards.</param>
+    /// <param name="transitions">Aggregate transitions, deduplicated against ordinary graph analysis.</param>
+    void AddCatchParameterTransferTransitions(
+        SyntaxNode methodDeclaration,
+        SemanticModel semanticModel,
+        CPPMethodOwnershipSummaryResolution summaries,
+        IReadOnlyDictionary<ILocalSymbol, VariableDeclaratorSyntax> declarations,
+        IReadOnlyDictionary<ILocalSymbol, CPPLocalOwnershipPlan> plansByLocal,
+        ICollection<CPPOwnershipTransition> transitions) {
+        foreach (ExpressionStatementSyntax statement in methodDeclaration.DescendantNodes().OfType<ExpressionStatementSyntax>()) {
+            if (IsInsideNestedExecutable(statement, methodDeclaration) ||
+                !statement.Ancestors().TakeWhile(ancestor => ancestor != methodDeclaration).OfType<CatchClauseSyntax>().Any() ||
+                statement.Expression is not InvocationExpressionSyntax invocationSyntax ||
+                semanticModel.GetOperation(invocationSyntax) is not IInvocationOperation invocation) {
+                continue;
+            }
+
+            CPPMethodOwnershipSummary summary = ResolveSummary(invocation.TargetMethod, summaries);
+            foreach (IArgumentOperation argument in invocation.Arguments) {
+                ILocalReferenceOperation local = UnwrapLocalReference(argument.Value);
+                CPPParameterOwnershipKind ownership = ResolveParameterOwnership(argument.Parameter, summary);
+                if (local == null ||
+                    ownership != CPPParameterOwnershipKind.TakesOwnership && ownership != CPPParameterOwnershipKind.TakesOwnershipRetained ||
+                    !plansByLocal.TryGetValue(local.Local, out CPPLocalOwnershipPlan plan) ||
+                    !plan.RequiresScopeGuard ||
+                    !declarations.TryGetValue(local.Local, out VariableDeclaratorSyntax declaration)) {
+                    continue;
+                }
+
+                AddTransition(transitions, new CPPOwnershipTransition(
+                    invocationSyntax,
+                    declaration,
+                    CPPOwnershipTransitionKind.Transfer,
+                    CPPOwnershipKind.Owned,
+                    CPPOwnershipLifecycle.Transferred));
+            }
+        }
     }
 
     /// <summary>
@@ -449,6 +498,13 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
                 diagnostics);
         }
 
+        // Re-entering a lexical region starts new local lifetimes. A released value from the
+        // previous loop iteration must not flow into joins before this iteration's declaration.
+        foreach (ControlFlowRegion enteringRegion in branch.EnteringRegions) {
+            foreach (ILocalSymbol local in enteringRegion.Locals) {
+                result.Remove(local);
+            }
+        }
         return result;
     }
 
@@ -1088,6 +1144,30 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
             return;
         }
 
+        if (assignmentSyntax.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
+            assignment.Target is IPropertyReferenceOperation propertyReference &&
+            propertyReference.Property.SetMethod is IMethodSymbol setter &&
+            setter.Parameters.Length == 1) {
+            IParameterSymbol valueParameter = setter.Parameters[0];
+            CPPMethodOwnershipSummary setterSummary = ResolveSummary(setter, summaries);
+            CPPParameterOwnershipKind setterOwnership = ResolveParameterOwnership(valueParameter, setterSummary);
+            if (setterOwnership == CPPParameterOwnershipKind.TakesOwnership ||
+                setterOwnership == CPPParameterOwnershipKind.TakesOwnershipRetained) {
+                if (ResolveSetterValueOwnership(assignment.Value, method, summaries, state) == CPPOwnershipKind.Borrowed) {
+                    if (emit) {
+                        AddDiagnostic(diagnostics, DiagnosticFactory.Create(
+                            "CPPOWN002", assignmentSyntax, method,
+                            $"Borrowed value cannot transfer ownership to property setter '{setter.Name}'.",
+                            "Assign an owned value or null to the consuming setter; keep borrowed values with their existing owner."));
+                    }
+                    return;
+                }
+                ProcessOwnershipArgument(assignmentSyntax, assignment.Value, valueParameter, assignmentSyntax,
+                    method, setterSummary, declarations, state, emit, transitions, diagnostics);
+                return;
+            }
+        }
+
         ILocalReferenceOperation valueLocal = UnwrapLocalReference(assignment.Value);
         if (valueLocal == null ||
             !state.TryGetValue(valueLocal.Local, out CPPLocalOwnershipState valueState) ||
@@ -1147,6 +1227,29 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
             "Mark the destination member as native-owned or transfer through an explicitly contracted API."));
     }
 
+    /// <summary>Resolves a setter argument's existing ownership, including tracked locals and explicitly consuming parameters.</summary>
+    /// <param name="value">Value passed through one property assignment.</param>
+    /// <param name="method">Containing method whose parameter contracts may own the value.</param>
+    /// <param name="summaries">Verified method ownership summaries.</param>
+    /// <param name="state">Current ownership of source locals.</param>
+    /// <returns>Known owned or borrowed provenance, or unknown for unresolved values and null.</returns>
+    CPPOwnershipKind ResolveSetterValueOwnership(IOperation value, IMethodSymbol method,
+        CPPMethodOwnershipSummaryResolution summaries, IDictionary<ILocalSymbol, CPPLocalOwnershipState> state) {
+        if (value is IConversionOperation conversion) {
+            return ResolveSetterValueOwnership(conversion.Operand, method, summaries, state);
+        } else if (value is IParenthesizedOperation parenthesized) {
+            return ResolveSetterValueOwnership(parenthesized.Operand, method, summaries, state);
+        } else if (value is ILocalReferenceOperation local && state.TryGetValue(local.Local, out CPPLocalOwnershipState localState)) {
+            return localState.Ownership;
+        } else if (value is IParameterReferenceOperation parameter) {
+            CPPParameterOwnershipKind ownership = ResolveParameterOwnership(parameter.Parameter, ResolveSummary(method, summaries));
+            if (ownership == CPPParameterOwnershipKind.TakesOwnership || ownership == CPPParameterOwnershipKind.TakesOwnershipRetained) {
+                return CPPOwnershipKind.Owned;
+            }
+        }
+        return ExpressionClassifier.Classify(value, summaries.Summaries);
+    }
+
     /// <summary>
     /// Applies replacement semantics when the assignment target is an ownership-tracked local.
     /// </summary>
@@ -1169,9 +1272,37 @@ public sealed class CPPMethodControlFlowOwnershipAnalyzer {
         bool emit,
         ICollection<CPPOwnershipTransition> transitions,
         ICollection<CPPConversionDiagnostic> diagnostics) {
+        // These adjacent pointer assignments cannot throw and only permute two existing cleanup slots.
+        // Their guards capture the slots by reference, so no release, acquisition or disarm is needed.
+        if (assignment.Syntax is AssignmentExpressionSyntax syntax
+            && CPPOwnedLocalSwapPattern.TryMatch(syntax, assignment.SemanticModel, out ILocalSymbol first, out ILocalSymbol second)
+            && state.TryGetValue(first, out CPPLocalOwnershipState firstState) && firstState.IsInitialized
+            && firstState.Ownership == CPPOwnershipKind.Owned && firstState.Lifecycle == CPPOwnershipLifecycle.Live
+            && state.TryGetValue(second, out CPPLocalOwnershipState secondState) && secondState.IsInitialized
+            && secondState.Ownership == CPPOwnershipKind.Owned && secondState.Lifecycle == CPPOwnershipLifecycle.Live) { return; }
+
         state.TryGetValue(local, out CPPLocalOwnershipState currentState);
         currentState ??= CPPLocalOwnershipState.CreateUninitialized();
         if (IsNullOperation(assignment.Value)) {
+            // An explicit owned-return handoff keeps the allocation reachable through the adjacent
+            // unchanged alias. Clearing its old slot transfers cleanup; it must not destroy the value.
+            if (currentState.IsInitialized
+                && currentState.Ownership == CPPOwnershipKind.Owned
+                && currentState.Lifecycle == CPPOwnershipLifecycle.Live
+                && ResolveSummary(method, summaries)?.ReturnOwnership == CPPOwnershipKind.Owned
+                && assignment.Syntax is AssignmentExpressionSyntax handoffSyntax
+                && CPPOwnedLocalReturnAliasPattern.TryMatch(handoffSyntax, assignment.SemanticModel,
+                    out ILocalSymbol handoffOwner, out _)
+                && SymbolEqualityComparer.Default.Equals(local, handoffOwner)) {
+                // The old slot now contains null, so explicit finally cleanup is valid and harmless.
+                state[local] = CPPLocalOwnershipState.CreateUninitialized();
+                if (emit) {
+                    AddTransition(transitions, new CPPOwnershipTransition(assignment.Syntax,
+                        declarations[local], CPPOwnershipTransitionKind.Transfer,
+                        CPPOwnershipKind.Owned, CPPOwnershipLifecycle.Transferred));
+                }
+                return;
+            }
             if (currentState.IsInitialized &&
                 currentState.Ownership == CPPOwnershipKind.Owned &&
                 currentState.Lifecycle == CPPOwnershipLifecycle.Live &&

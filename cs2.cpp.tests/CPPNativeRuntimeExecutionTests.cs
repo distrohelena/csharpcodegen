@@ -85,13 +85,13 @@ public sealed class CPPNativeRuntimeExecutionTests {
                 }
                 return escaped;
             };
-            auto emitParts = [&](const char* label, Array<std::string>* parts) {
+            auto emitParts = [&](const char* label, Array<HeCppString>* parts) {
                 std::cout << label << "=";
                 for (int32_t index = 0; index < parts->Length; index++) {
                     if (index > 0) {
                         std::cout << "|";
                     }
-                    std::cout << "[" << escape((*parts)[index]) << "]";
+                    std::cout << "[" << escape(std::string((*parts)[index].data(), (*parts)[index].size())) << "]";
                 }
                 std::cout << "\n";
                 delete parts;
@@ -108,8 +108,9 @@ public sealed class CPPNativeRuntimeExecutionTests {
             emitParts("BySetCountNone2", SplitFixture::BySetCountNone("a,b;c", 2));
             try {
                 emitParts("NegativeCount", SplitFixture::ByCharCount("a\nb", -1));
-            } catch (const ArgumentOutOfRangeException&) {
+            } catch (const ArgumentOutOfRangeException* exception) {
                 std::cout << "NegativeCount=ArgumentOutOfRangeException\n";
+                delete exception;
             }
             std::cout << "SignDoubleNegative=" << MathFixture::SignDouble(-2.5) << "\n";
             std::cout << "SignDoubleZero=" << MathFixture::SignDouble(0.0) << "\n";
@@ -121,8 +122,9 @@ public sealed class CPPNativeRuntimeExecutionTests {
             try {
                 int32_t nanSign = MathFixture::SignDouble(std::nan(""));
                 std::cout << "SignNaN=" << nanSign << "\n";
-            } catch (const ArithmeticException&) {
+            } catch (const ArithmeticException* exception) {
                 std::cout << "SignNaN=ArithmeticException\n";
+                delete exception;
             }
             std::cout.setf(std::ios::fixed);
             std::cout.precision(6);

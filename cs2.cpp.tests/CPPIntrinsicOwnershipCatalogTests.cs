@@ -22,6 +22,7 @@ public sealed class CPPIntrinsicOwnershipCatalogTests {
     [InlineData("System.Text.Encoding.UTF8.GetBytes(\"value\")", CPPOwnershipKind.Owned)]
     [InlineData("System.Security.Cryptography.SHA256.HashData(new byte[1])", CPPOwnershipKind.Owned)]
     [InlineData("new System.IO.MemoryStream().ToArray()", CPPOwnershipKind.Owned)]
+    [InlineData("new System.IO.BinaryReader(new System.IO.MemoryStream()).ReadBytes(4)", CPPOwnershipKind.Owned)]
     [InlineData("\"value\".Split(',')", CPPOwnershipKind.Owned)]
     [InlineData("\"value\".ToCharArray()", CPPOwnershipKind.Owned)]
     [InlineData("new System.Collections.Generic.List<int>().AsReadOnly()", CPPOwnershipKind.Owned)]
@@ -232,5 +233,36 @@ public sealed class CPPIntrinsicOwnershipCatalogTests {
 
         Assert.True(catalog.TryGetParameterOwnership(writeMethod.Parameters[0], out CPPParameterOwnershipKind buffer));
         Assert.Equal(CPPParameterOwnershipKind.NoEscape, buffer);
+    }
+    /// <summary>BinaryWriter copies supplied bytes during Write and never retains the caller's array.</summary>
+    [Fact]
+    public void TryGetParameterOwnership_ClassifiesBinaryWriterBytesAsNoEscape() {
+        IMethodSymbol method = OwnershipRoslynTestHelper.ResolveInvocation("new System.IO.BinaryWriter(new System.IO.MemoryStream()).Write(new byte[4])");
+        CPPIntrinsicOwnershipCatalog catalog = new CPPIntrinsicOwnershipCatalog();
+        Assert.True(catalog.TryGetParameterOwnership(method.Parameters[0], out CPPParameterOwnershipKind ownership));
+        Assert.Equal(CPPParameterOwnershipKind.NoEscape, ownership);
+    }
+
+    /// <summary>Binary IO wrappers retain a stream borrow; the surrounding owner must keep it alive.</summary>
+    /// <param name="typeName">Framework reader or writer constructor to inspect.</param>
+    [Theory]
+    [InlineData("System.IO.BinaryReader")]
+    [InlineData("System.IO.BinaryWriter")]
+    public void TryGetParameterOwnership_ClassifiesBinaryIoStreamAsRetainedBorrow(string typeName) {
+        CSharpCompilation compilation = OwnershipRoslynTestHelper.CreateCompilation("public class Fixture { public object Run(System.IO.Stream stream) { return new " + typeName + "(stream); } }");
+        SyntaxTree tree = compilation.SyntaxTrees.Single();
+        var creation = tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax>().Single();
+        IMethodSymbol method = (IMethodSymbol)compilation.GetSemanticModel(tree).GetSymbolInfo(creation).Symbol!;
+        CPPIntrinsicOwnershipCatalog catalog = new CPPIntrinsicOwnershipCatalog();
+        Assert.True(catalog.TryGetParameterOwnership(method.Parameters[0], out CPPParameterOwnershipKind ownership));
+        Assert.Equal(CPPParameterOwnershipKind.RetainsBorrow, ownership);
+    }
+    /// <summary>Stream reads fill a borrowed destination only during the call.</summary>
+    [Fact]
+    public void TryGetParameterOwnership_ClassifiesStreamReadBufferAsNoEscape() {
+        IMethodSymbol method = OwnershipRoslynTestHelper.ResolveInvocation("new System.IO.MemoryStream().Read(new byte[4], 0, 4)");
+        CPPIntrinsicOwnershipCatalog catalog = new CPPIntrinsicOwnershipCatalog();
+        Assert.True(catalog.TryGetParameterOwnership(method.Parameters[0], out CPPParameterOwnershipKind ownership));
+        Assert.Equal(CPPParameterOwnershipKind.NoEscape, ownership);
     }
 }

@@ -13,6 +13,14 @@ public:
     /// Gets the shared UTF-8 encoding marker used by transpiled readers and writers.
     /// </summary>
     static const Encoding UTF8;
+    /// <summary>Counts the same UTF-8 encoding used by GetBytes without returning a managed array.</summary>
+    static int32_t GetByteCount(const Encoding&, const HeCppString& value) {
+        if (value.is_null()) { return he_cpp_raise_value<int32_t>(ArgumentNullException("value")); }
+        const auto units = he_cpp_string_chars(value);
+        const HeCppRawString encoded = HeCppUnicode::FromUtf16<HeCppRawString>(units.data(), units.size(), true);
+        return static_cast<int32_t>(encoded.size());
+    }
+
 
     /// <summary>
     /// Encodes a UTF-8 string into a managed byte-array wrapper.

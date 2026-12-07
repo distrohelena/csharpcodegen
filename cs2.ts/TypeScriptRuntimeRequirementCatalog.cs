@@ -11,8 +11,8 @@ namespace cs2.ts {
         public static IReadOnlyList<TypeScriptRuntimeRequirementDefinition> BaseRequirements { get; } = new List<TypeScriptRuntimeRequirementDefinition> {
             new TypeScriptRuntimeRequirementDefinition("WebUtility", "./system/net/web-utility"),
             new TypeScriptRuntimeRequirementDefinition("DBNull", "./system/dbnull"),
-            new TypeScriptRuntimeRequirementDefinition("Uri", "./system/uri"),
             // system
+            new TypeScriptRuntimeRequirementDefinition("Uri", "./system/uri"),
             new TypeScriptRuntimeRequirementDefinition("InvalidOperationException", "./system/invalid-operation.exception"),
             new TypeScriptRuntimeRequirementDefinition("UnauthorizedAccessException", "./system/unauthorized-access.exception"),
             new TypeScriptRuntimeRequirementDefinition("KeyNotFoundException", "./system/collections/generic/key-not-found.exception"),

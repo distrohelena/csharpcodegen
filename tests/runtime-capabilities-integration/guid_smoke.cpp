@@ -8,7 +8,7 @@ int main(int argc, char**) {
     if (argc > 1) {
 #if HE_CPP_USE_EXCEPTIONS
         try { Guid invalid(static_cast<const char*>(nullptr)); }
-        catch (const ArgumentNullException&) { return 73; }
+        catch (const ArgumentNullException* exception) { delete exception; return 73; }
         return 9;
 #else
         Guid invalid(static_cast<const char*>(nullptr));

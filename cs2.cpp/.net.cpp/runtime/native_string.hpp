@@ -5,6 +5,7 @@
 #include <type_traits>
 
 #include "native_algorithm.hpp"
+#include "native_ordinal_case.hpp"
 #include "native_exceptions.hpp"
 #include "native_runtime.hpp"
 #include "native_deferred_static_lifetime.hpp"
@@ -39,6 +40,40 @@ inline HeCppVector<char16_t> he_cpp_string_chars(const HeCppString& value) {
     he_cpp_require_string_value(value); HeCppVector<char16_t> result; result.reserve(value.size()); size_t offset = 0; char16_t pending = 0;
     while (offset < value.size() || pending != 0) { result.push_back(HeCppUnicode::Next(value.data(), value.size(), offset, pending)); }
     return result;
+}
+
+/// <summary>Folds one UTF16 unit within an exact slice, applying supplementary casing only to pairs wholly inside that slice.</summary>
+inline char16_t he_cpp_ordinal_folded_unit(const HeCppVector<char16_t>& units, size_t index, size_t begin, size_t end) {
+    uint32_t point = units[index];
+    if (point >= 0xd800 && point <= 0xdbff && index + 1 < end && units[index + 1] >= 0xdc00 && units[index + 1] <= 0xdfff) {
+        point = HeCppOrdinalCase::Upper(0x10000 + ((point - 0xd800) << 10) + units[index + 1] - 0xdc00);
+        return static_cast<char16_t>(0xd800 + ((point - 0x10000) >> 10));
+    }
+    if (point >= 0xdc00 && point <= 0xdfff && index > begin && units[index - 1] >= 0xd800 && units[index - 1] <= 0xdbff) {
+        point = HeCppOrdinalCase::Upper(0x10000 + ((units[index - 1] - 0xd800) << 10) + point - 0xdc00);
+        return static_cast<char16_t>(0xdc00 + ((point - 0x10000) & 0x3ff));
+    }
+    return static_cast<char16_t>(HeCppOrdinalCase::Upper(point));
+}
+
+/// <summary>Compares present managed strings through pinned ordinal casing while preserving UTF16 ordering.</summary>
+inline int32_t he_cpp_ordinal_ignore_case_compare(const HeCppString& left, const HeCppString& right) {
+    const auto first = he_cpp_string_chars(left), second = he_cpp_string_chars(right);
+    const size_t shared = first.size() < second.size() ? first.size() : second.size();
+    for (size_t index = 0; index < shared; ++index) {
+        const bool firstPair = first[index] >= 0xd800 && first[index] <= 0xdbff && index + 1 < first.size() && first[index + 1] >= 0xdc00 && first[index + 1] <= 0xdfff;
+        const bool secondPair = second[index] >= 0xd800 && second[index] <= 0xdbff && index + 1 < second.size() && second[index + 1] >= 0xdc00 && second[index + 1] <= 0xdfff;
+        if (firstPair != secondPair) { return firstPair ? 1 : -1; }
+        uint32_t a = first[index], b = second[index];
+        if (firstPair) {
+            a = 0x10000 + ((a - 0xd800) << 10) + first[index + 1] - 0xdc00;
+            b = 0x10000 + ((b - 0xd800) << 10) + second[index + 1] - 0xdc00;
+            ++index;
+        }
+        a = HeCppOrdinalCase::Upper(a); b = HeCppOrdinalCase::Upper(b);
+        if (a != b) { return a < b ? -1 : 1; }
+    }
+    return first.size() == second.size() ? 0 : first.size() < second.size() ? -1 : 1;
 }
 
 /// <summary>Creates managed text from exact UTF16 units, preserving embedded NUL and isolated surrogates internally.</summary>
@@ -225,7 +260,7 @@ public:
         }
 
         if (comparison == StringComparison::OrdinalIgnoreCase) {
-            return ToLowerInvariant(left) == ToLowerInvariant(right);
+            return he_cpp_ordinal_ignore_case_compare(left, right) == 0;
         }
 
         return left == right;
@@ -624,7 +659,8 @@ public:
 
     /// <summary>Compares through the selected existing ordinal comparison policy.</summary>
     static int32_t Compare(const HeCppString& left, const HeCppString& right, StringComparison comparison = StringComparison::Ordinal) {
-        return comparison == StringComparison::OrdinalIgnoreCase ? ToLowerInvariant(left).compare(ToLowerInvariant(right)) : left.compare(right);
+        if (left.is_null() || right.is_null()) { return left.is_null() == right.is_null() ? 0 : left.is_null() ? -1 : 1; }
+        return comparison == StringComparison::OrdinalIgnoreCase ? he_cpp_ordinal_ignore_case_compare(left, right) : left.compare(right);
     }
 
     /// <summary>Finds an ordinal string match and returns its UTF16 start position, including matches of isolated surrogate halves.</summary>
@@ -637,6 +673,25 @@ public:
             if (target.size() > units.size() - index) { break; }
             bool matches = true;
             for (size_t part = 0; matches && part < target.size(); ++part) { matches = units[index + part] == target[part]; }
+            if (matches) { return static_cast<int32_t>(index); }
+        }
+        return -1;
+    }
+
+    /// <summary>Finds ordinal text with portable simple casing and returns UTF16 indices, preserving isolated surrogate matches.</summary>
+    static int32_t IndexOf(const HeCppString& value, const HeCppString& search, StringComparison comparison) {
+        if (comparison == StringComparison::Ordinal) { return IndexOf(value, search); }
+        const auto units = he_cpp_string_chars(value);
+        if (search.is_null()) { he_cpp_raise(ArgumentNullException("search")); }
+        if (comparison != StringComparison::OrdinalIgnoreCase) { return he_cpp_raise_value<int32_t>(ArgumentException("Unsupported string comparison mode.")); }
+        const auto target = he_cpp_string_chars(search);
+        for (size_t index = 0; index <= units.size(); ++index) {
+            if (target.size() > units.size() - index) { break; }
+            bool matches = true;
+            for (size_t part = 0; matches && part < target.size(); ++part) {
+                matches = he_cpp_ordinal_folded_unit(units, index + part, index, index + target.size()) ==
+                    he_cpp_ordinal_folded_unit(target, part, 0, target.size());
+            }
             if (matches) { return static_cast<int32_t>(index); }
         }
         return -1;
@@ -714,7 +769,7 @@ public:
 #endif
     }
 
-    /// Formats primitive D/X integers and F/G/E binary64 values without hosted stdio or locale services.
+    /// Formats primitive D/X integers and F/G/E/R floating values without hosted stdio or locale services.
     template <typename TValue>
     static std::enable_if_t<std::is_arithmetic_v<TValue>, HeCppString> FormatNumeric(TValue value, const HeCppString& format) {
         if (format.empty()) return ToJoinString(value);
@@ -746,6 +801,13 @@ public:
                 for (int padding = count; padding < precision; ++padding) result += '0';
                 while (count != 0) result += digits[--count];
                 return result;
+            }
+        }
+        if (specifier == 'R' || specifier == 'r') {
+            if constexpr (std::is_same_v<TValue, float> || std::is_same_v<TValue, double>) {
+                return FormatRoundTripNumeric(value, specifier == 'R');
+            } else {
+                RejectNumericFormat("Round-trip numeric format requires a floating-point value.");
             }
         }
         if (specifier != 'F' && specifier != 'f' && specifier != 'E' && specifier != 'e' && specifier != 'G' && specifier != 'g') {
@@ -973,6 +1035,112 @@ private:
         if (exponent < 0) exponent = -exponent;
         if (exponent < 10) result += '0';
         AppendIntegralToString(result, exponent);
+    }
+
+    /// Expands a positive binary rational exactly into bounded little-endian decimal digits.
+    static void ExpandRoundTripDigits(uint64_t significand, int exponent, uint8_t* digits, int& count, int& scale) {
+        count = 0; scale = 0;
+        do { digits[count++] = static_cast<uint8_t>(significand % 10); significand /= 10; } while (significand != 0);
+        if (count == 1 && digits[0] == 0) return;
+        const int steps = exponent < 0 ? -exponent : exponent;
+        for (int index = 0; index < steps; ++index) MultiplyNumericDigits(digits, count, exponent < 0 ? 5 : 2);
+        if (exponent < 0) scale = -exponent;
+    }
+
+    /// Compares two positive exact decimals without parsing, hosted floating conversion or locale state.
+    static int CompareRoundTripDigits(const uint8_t* first, int firstCount, int firstScale,
+        const uint8_t* second, int secondCount, int secondScale) {
+        const int firstPower = firstCount - firstScale, secondPower = secondCount - secondScale;
+        if (firstPower != secondPower) return firstPower < secondPower ? -1 : 1;
+        const int lowest = firstScale > secondScale ? -firstScale : -secondScale;
+        for (int power = firstPower - 1; power >= lowest; --power) {
+            const int firstIndex = power + firstScale, secondIndex = power + secondScale;
+            const int a = firstIndex >= 0 && firstIndex < firstCount ? first[firstIndex] : 0;
+            const int b = secondIndex >= 0 && secondIndex < secondCount ? second[secondIndex] : 0;
+            if (a != b) return a < b ? -1 : 1;
+        }
+        return 0;
+    }
+
+    /// Accepts only decimals inside the original IEEE value's round-to-nearest-even interval.
+    static bool IsRoundTripCandidate(const uint8_t* digits, int count, int scale,
+        const uint8_t* lower, int lowerCount, int lowerScale,
+        const uint8_t* upper, int upperCount, int upperScale, bool inclusive) {
+        const int low = CompareRoundTripDigits(digits, count, scale, lower, lowerCount, lowerScale);
+        const int high = CompareRoundTripDigits(digits, count, scale, upper, upperCount, upperScale);
+        return (low > 0 || (inclusive && low == 0)) && (high < 0 || (inclusive && high == 0));
+    }
+
+    /// Tries the adjacent decimal when asymmetric power-of-two boundaries exclude the nearest rounded candidate.
+    static void StepRoundTripDigits(uint8_t* digits, int& count, bool increase) {
+        int index = 0;
+        if (increase) {
+            while (index < count && digits[index] == 9) digits[index++] = 0;
+            if (index == count) digits[count++] = 1; else ++digits[index];
+        } else {
+            while (index < count && digits[index] == 0) digits[index++] = 9;
+            if (index < count) --digits[index];
+            while (count > 1 && digits[count - 1] == 0) --count;
+        }
+    }
+
+    /// Selects the closest shortest decimal that preserves binary32/binary64 bits and managed R notation thresholds.
+    template <typename TValue>
+    static HeCppString FormatRoundTripNumeric(TValue value, bool uppercase) {
+        using Bits = std::conditional_t<std::is_same_v<TValue, float>, uint32_t, uint64_t>;
+        constexpr int fractionBits = std::is_same_v<TValue, float> ? 23 : 52;
+        constexpr int exponentBits = std::is_same_v<TValue, float> ? 8 : 11;
+        constexpr int bias = std::is_same_v<TValue, float> ? 127 : 1023;
+        constexpr int maximumDigits = std::is_same_v<TValue, float> ? 9 : 17;
+        Bits bits = 0;
+        const auto* input = reinterpret_cast<const unsigned char*>(&value);
+        auto* output = reinterpret_cast<unsigned char*>(&bits);
+        for (std::size_t index = 0; index < sizeof(bits); ++index) output[index] = input[index];
+        const bool negative = (bits >> (fractionBits + exponentBits)) != 0;
+        const int biasedExponent = static_cast<int>((bits >> fractionBits) & ((Bits(1) << exponentBits) - 1));
+        uint64_t significand = bits & ((Bits(1) << fractionBits) - 1);
+        if (biasedExponent == (1 << exponentBits) - 1) {
+            if (significand != 0) return "NaN";
+            return negative ? "-Infinity" : "Infinity";
+        }
+        if (biasedExponent == 0 && significand == 0) return negative ? "-0" : "0";
+        const bool lowerSpacingIsHalf = biasedExponent > 1 && significand == 0;
+        if (biasedExponent != 0) significand |= uint64_t(1) << fractionBits;
+        const int exponent = (biasedExponent == 0 ? 1 : biasedExponent) - bias - fractionBits;
+        // Two guard bits express both half-ULP boundaries, including the smaller lower step at powers of two.
+        uint8_t exact[800], lower[800], upper[800], candidate[800];
+        int exactCount, exactScale, lowerCount, lowerScale, upperCount, upperScale;
+        ExpandRoundTripDigits(significand, exponent, exact, exactCount, exactScale);
+        ExpandRoundTripDigits(significand * 4 - (lowerSpacingIsHalf ? 1 : 2), exponent - 2, lower, lowerCount, lowerScale);
+        ExpandRoundTripDigits(significand * 4 + 2, exponent - 2, upper, upperCount, upperScale);
+        int count = 0, scale = 0;
+        bool found = false;
+        for (int precision = 1; precision <= maximumDigits; ++precision) {
+            count = exactCount; scale = exactScale;
+            for (int index = 0; index < count; ++index) candidate[index] = exact[index];
+            RoundNumericDigits(candidate, count, scale, count - precision);
+            found = IsRoundTripCandidate(candidate, count, scale, lower, lowerCount, lowerScale, upper, upperCount, upperScale, (significand & 1) == 0);
+            if (!found) {
+                const int side = CompareRoundTripDigits(candidate, count, scale, exact, exactCount, exactScale);
+                StepRoundTripDigits(candidate, count, side < 0);
+                found = IsRoundTripCandidate(candidate, count, scale, lower, lowerCount, lowerScale, upper, upperCount, upperScale, (significand & 1) == 0);
+            }
+            if (found) break;
+        }
+        if (!found) RejectNumericFormat("Round-trip decimal could not preserve its IEEE value.");
+        // Strip decimal coefficient zeros while preserving its exact value and exponent.
+        while (count > 1 && candidate[0] == 0) {
+            for (int index = 1; index < count; ++index) candidate[index - 1] = candidate[index];
+            --count; --scale;
+        }
+        const int decimalExponent = count - scale - 1;
+        HeCppString result = negative ? "-" : "";
+        if (decimalExponent < -4 || decimalExponent >= maximumDigits) {
+            AppendNumericScientific(result, candidate, count, decimalExponent, count - 1, uppercase ? 'E' : 'e');
+        } else {
+            AppendNumericFixed(result, candidate, count, scale, scale > 0 ? scale : 0);
+        }
+        return result;
     }
 
     /// Preserves the existing printf-compatible F/E/G contract using exact binary64 decimal expansion.

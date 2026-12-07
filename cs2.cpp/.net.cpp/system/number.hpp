@@ -2,12 +2,14 @@
 #include "../runtime/native_runtime.hpp"
 #include "../runtime/native_exceptions.hpp"
 #include "../runtime/native_algorithm.hpp"
+#include "../runtime/native_unicode.hpp"
 
 #include <cstdint>
 #include <cstddef>
 #if HE_CPP_USE_STD_STRING
 #include <charconv>
 #endif
+#include <cstdlib>
 #ifndef HE_CPP_USE_STD_MATH
 #define HE_CPP_USE_STD_MATH 1
 #endif
@@ -27,62 +29,251 @@ public:
     inline static constexpr double Epsilon = 2.2204460492503131e-16;
 
     /// <summary>
-    /// Attempts to parse a signed 32-bit integer from text.
+    /// Attempts to parse a signed 32-bit integer with the rules of managed <c>int.TryParse</c>: optional surrounding
+    /// whitespace, an optional leading sign and decimal digits only.
     /// </summary>
     /// <param name="text">Source text to parse.</param>
-    /// <param name="value">Parsed value when the conversion succeeds.</param>
+    /// <param name="value">Parsed value when the conversion succeeds; zero otherwise.</param>
     /// <returns>True when parsing succeeds; otherwise false.</returns>
     static bool TryParse(const HeCppString& text, int32_t& value) {
-#if HE_CPP_USE_STD_STRING
-        const char* begin = text.data();
-        const char* end = begin + text.size();
-        std::from_chars_result result = std::from_chars(begin, end, value);
-        return result.ec == std::errc() && result.ptr == end;
-#else
-        const std::size_t length = text.size();
-        const char* digits = text.data();
-        if (length == 0 || digits == nullptr) {
+        bool overflow = false;
+        return TryParseInt32(text, value, overflow);
+    }
+
+    /// <summary>
+    /// Attempts to parse a double-precision value with the invariant-culture rules of managed <c>double.TryParse</c>:
+    /// optional surrounding whitespace, an optional sign, digits with optional ',' group separators before the decimal
+    /// point, an optional '.' fraction, an optional exponent, or the symbols Infinity, -Infinity and NaN (any case).
+    /// The syntax is validated here and the digits are then rounded correctly by the C library.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <param name="value">Parsed value when the conversion succeeds; zero otherwise.</param>
+    /// <returns>True when parsing succeeds; otherwise false.</returns>
+    static bool TryParse(const HeCppString& text, double& value) {
+        value = 0.0;
+        const char* characters = text.data();
+        std::size_t begin = 0;
+        std::size_t end = text.size();
+        if (characters == nullptr) {
             return false;
         }
 
-        const bool negative = digits[0] == '-';
-        const std::size_t firstDigit = negative ? 1 : 0;
-        if (firstDigit == length) {
-            return false;
+        while (begin < end && IsParseWhitespace(characters[begin])) {
+            ++begin;
         }
 
-        const uint32_t limit = negative ? 2147483648u : 2147483647u;
-        uint32_t magnitude = 0;
-        for (std::size_t index = firstDigit; index < length; ++index) {
-            const char character = digits[index];
-            if (character < '0' || character > '9') {
-                if (index == firstDigit) {
+        while (end > begin && IsParseWhitespace(characters[end - 1])) {
+            --end;
+        }
+
+        bool negative = false;
+        std::size_t index = begin;
+        if (index < end && (characters[index] == '-' || characters[index] == '+')) {
+            negative = characters[index] == '-';
+            ++index;
+        }
+
+        if (MatchesIgnoringCase(characters + index, end - index, "infinity")) {
+            value = negative ? -he_cpp_alg::Infinity<double>() : he_cpp_alg::Infinity<double>();
+            return true;
+        }
+
+        if (index == begin && MatchesIgnoringCase(characters + index, end - index, "nan")) {
+            value = he_cpp_alg::Infinity<double>() - he_cpp_alg::Infinity<double>();
+            return true;
+        }
+
+        // Copy the validated number without group separators so strtod sees one canonical spelling.
+        char buffer[512];
+        std::size_t length = 0;
+        if (negative) {
+            buffer[length++] = '-';
+        }
+
+        std::size_t digits = 0;
+        bool previousWasDigit = false;
+        while (index < end && ((characters[index] >= '0' && characters[index] <= '9') || (characters[index] == ',' && previousWasDigit))) {
+            if (characters[index] != ',') {
+                if (length + 1 >= sizeof(buffer)) {
                     return false;
                 }
 
-                value = negative
-                    ? (magnitude == 2147483648u ? std::numeric_limits<int32_t>::lowest() : -static_cast<int32_t>(magnitude))
-                    : static_cast<int32_t>(magnitude);
+                buffer[length++] = characters[index];
+                ++digits;
+                previousWasDigit = true;
+            }
+
+            ++index;
+        }
+
+        if (index < end && characters[index] == '.') {
+            if (length + 1 >= sizeof(buffer)) {
                 return false;
             }
 
-            const uint32_t digit = static_cast<uint32_t>(character - '0');
-            if (magnitude > (limit - digit) / 10u) {
+            buffer[length++] = '.';
+            ++index;
+            while (index < end && characters[index] >= '0' && characters[index] <= '9') {
+                if (length + 1 >= sizeof(buffer)) {
+                    return false;
+                }
+
+                buffer[length++] = characters[index++];
+                ++digits;
+            }
+        }
+
+        if (digits == 0) {
+            return false;
+        }
+
+        if (index < end && (characters[index] == 'e' || characters[index] == 'E')) {
+            if (length + 2 >= sizeof(buffer)) {
                 return false;
             }
 
-            magnitude = magnitude * 10u + digit;
+            buffer[length++] = 'e';
+            ++index;
+            if (index < end && (characters[index] == '-' || characters[index] == '+')) {
+                buffer[length++] = characters[index++];
+            }
+
+            std::size_t exponentDigits = 0;
+            while (index < end && characters[index] >= '0' && characters[index] <= '9') {
+                if (length + 1 >= sizeof(buffer)) {
+                    return false;
+                }
+
+                buffer[length++] = characters[index++];
+                ++exponentDigits;
+            }
+
+            if (exponentDigits == 0) {
+                return false;
+            }
         }
 
-        if (negative) {
-            value = magnitude == 2147483648u
-                ? std::numeric_limits<int32_t>::lowest()
-                : -static_cast<int32_t>(magnitude);
-        } else {
-            value = static_cast<int32_t>(magnitude);
+        if (index != end) {
+            return false;
         }
 
+        buffer[length] = '\0';
+        value = std::strtod(buffer, nullptr);
         return true;
+    }
+
+    /// <summary>
+    /// Attempts to parse a single-precision value with the same invariant rules as the double-precision overload.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <param name="value">Parsed value when the conversion succeeds; zero otherwise.</param>
+    /// <returns>True when parsing succeeds; otherwise false.</returns>
+    static bool TryParse(const HeCppString& text, float& value) {
+        double parsed = 0.0;
+        bool parsedSuccessfully = TryParse(text, parsed);
+        value = parsedSuccessfully ? static_cast<float>(parsed) : 0.0f;
+        return parsedSuccessfully;
+    }
+
+    /// <summary>
+    /// Parses a double-precision value like managed <c>double.Parse</c> with the invariant culture.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <returns>The parsed value.</returns>
+    static double ParseDouble(const HeCppString& text) {
+        double value = 0.0;
+        if (!TryParse(text, value)) {
+            he_cpp_raise(FormatException("The input string was not in a correct format."));
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Parses a single-precision value like managed <c>float.Parse</c> with the invariant culture.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <returns>The parsed value.</returns>
+    static float ParseSingle(const HeCppString& text) {
+        float value = 0.0f;
+        if (!TryParse(text, value)) {
+            he_cpp_raise(FormatException("The input string was not in a correct format."));
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Parses a signed 32-bit integer like managed <c>int.Parse</c>.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <returns>The parsed value.</returns>
+    static int32_t ParseInt32(const HeCppString& text) {
+        int32_t value = 0;
+        bool overflow = false;
+        if (!TryParseInt32(text, value, overflow)) {
+            if (overflow) {
+                he_cpp_raise(OverflowException("Value was either too large or too small for an Int32."));
+            }
+
+            he_cpp_raise(FormatException("The input string was not in a correct format."));
+        }
+
+        return value;
+    }
+
+    /// <summary>Parses NumberStyles.Float with the invariant provider into a fixed IEEE64 value, including managed nonfinite and range semantics.</summary>
+    /// <param name="text">Invariant decimal text or a managed NaN/Infinity token.</param>
+    /// <param name="value">Parsed value on success; positive zero on failure.</param>
+    /// <returns>True for a complete managed token, including overflow to infinity and underflow to signed zero.</returns>
+    static bool TryParseInvariantDouble(const HeCppString& text, double& value) {
+        value = 0.0;
+#if HE_CPP_USE_STD_STRING
+        static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559, "Double parsing requires IEEE64 double.");
+        if (TryParseDoubleSpecialValue(text, value)) {
+            return true;
+        }
+        if (text.empty()) { return false; }
+        const char* begin = text.data();
+        const char* end = begin + text.size();
+        while (begin != end && IsDoubleNumberWhitespace(*begin)) {
+            ++begin;
+        }
+        if (begin != end && *begin == '+') {
+            ++begin;
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                return false;
+            }
+        }
+        const bool negative = begin != end && *begin == '-';
+        const char* firstDigit = begin + (negative ? 1 : 0);
+        if (firstDigit == end || !((*firstDigit >= '0' && *firstDigit <= '9') || *firstDigit == '.')) {
+            return false;
+        }
+        double parsed = 0.0;
+        std::from_chars_result parsedResult = std::from_chars(begin, end, parsed, std::chars_format::general);
+        if (parsedResult.ec == std::errc::invalid_argument) {
+            return false;
+        }
+        const char* tail = parsedResult.ptr;
+        while (tail != end && IsDoubleNumberWhitespace(*tail)) {
+            ++tail;
+        }
+        while (tail != end && *tail == '\0') {
+            ++tail;
+        }
+        if (tail != end) {
+            return false;
+        }
+        if (parsedResult.ec == std::errc::result_out_of_range) {
+            parsed = IsDoubleParseOverflow(begin, parsedResult.ptr) ? he_cpp_alg::Infinity<double>() : 0.0;
+            value = negative ? -parsed : parsed;
+            return true;
+        }
+        value = parsed;
+        return true;
+#else
+        return he_cpp_raise_value<bool>(NotSupportedException("Invariant Double parsing requires hosted character conversion."));
 #endif
     }
 
@@ -457,6 +648,126 @@ public:
     }
 
 private:
+    /// <summary>Recognizes the ASCII whitespace permitted around NumberStyles.Float decimal numbers.</summary>
+    /// <param name="value">Native text byte to inspect.</param>
+    /// <returns>True for a space or horizontal/vertical ASCII whitespace.</returns>
+    static bool IsDoubleNumberWhitespace(char value) {
+        return value == ' ' || (value >= '\t' && value <= '\r');
+    }
+
+    /// <summary>Recognizes managed Unicode whitespace while trimming special doubleing-point symbols.</summary>
+    /// <param name="value">Decoded Unicode scalar to inspect.</param>
+    /// <returns>True for the Unicode White_Space characters accepted by managed symbol trimming.</returns>
+    static bool IsDoubleSymbolWhitespace(uint32_t value) {
+        return value == 0x20 || (value >= 0x09 && value <= 0x0d) || value == 0x85 || value == 0xa0 ||
+            value == 0x1680 || (value >= 0x2000 && value <= 0x200a) || value == 0x2028 || value == 0x2029 ||
+            value == 0x202f || value == 0x205f || value == 0x3000;
+    }
+
+    /// <summary>Compares an exact text slice with an ASCII invariant symbol using ordinal case folding.</summary>
+    /// <param name="begin">First native byte of the candidate token.</param>
+    /// <param name="end">One byte past the token.</param>
+    /// <param name="symbol">Lowercase NUL-terminated invariant symbol.</param>
+    /// <returns>True when the entire slice matches the symbol.</returns>
+    static bool IsDoubleSymbol(const char* begin, const char* end, const char* symbol) {
+        while (begin != end && *symbol != '\0') {
+            char value = *begin++;
+            if (value >= 'A' && value <= 'Z') {
+                value = static_cast<char>(value + ('a' - 'A'));
+            }
+            if (value != *symbol++) {
+                return false;
+            }
+        }
+        return begin == end && *symbol == '\0';
+    }
+
+    /// <summary>Parses the managed NaN and Infinity spellings without accepting C/C++ abbreviations or NaN payload syntax.</summary>
+    /// <param name="text">Native UTF8 text whose symbol whitespace follows managed Unicode trimming.</param>
+    /// <param name="value">Receives the recognized nonfinite value.</param>
+    /// <returns>True only for a complete optionally signed managed special symbol.</returns>
+    static bool TryParseDoubleSpecialValue(const HeCppString& text, double& value) {
+        size_t first = text.size();
+        size_t last = 0;
+        size_t offset = 0;
+        while (offset < text.size()) {
+            const size_t start = offset;
+            const uint32_t point = HeCppUnicode::Decode(text.data(), text.size(), offset);
+            if (!IsDoubleSymbolWhitespace(point)) {
+                if (first == text.size()) {
+                    first = start;
+                }
+                last = offset;
+            }
+        }
+        if (first == text.size()) {
+            return false;
+        }
+        const char* begin = text.data() + first;
+        const char* end = text.data() + last;
+        const bool negative = *begin == '-';
+        if (*begin == '+' || negative) {
+            ++begin;
+        }
+        if (IsDoubleSymbol(begin, end, "nan")) {
+            value = he_cpp_alg::QuietNaN<double>();
+            return true;
+        }
+        if (IsDoubleSymbol(begin, end, "infinity")) {
+            value = negative ? -he_cpp_alg::Infinity<double>() : he_cpp_alg::Infinity<double>();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Distinguishes decimal overflow from underflow after the native parser has validated an out-of-range token.</summary>
+    /// <param name="begin">First byte of the signed decimal token.</param>
+    /// <param name="end">One byte past the validated token.</param>
+    /// <returns>True for magnitude overflow; false for underflow or an all-zero mantissa.</returns>
+    static bool IsDoubleParseOverflow(const char* begin, const char* end) {
+        if (begin != end && *begin == '-') {
+            ++begin;
+        }
+        int64_t digits = 0;
+        int64_t decimalPosition = -1;
+        int64_t firstNonzero = -1;
+        while (begin != end && *begin != 'e' && *begin != 'E') {
+            const char value = *begin++;
+            if (value == '.') {
+                decimalPosition = digits;
+            } else {
+                if (value != '0' && firstNonzero < 0) {
+                    firstNonzero = digits;
+                }
+                ++digits;
+            }
+        }
+        if (firstNonzero < 0) {
+            return false;
+        }
+        if (decimalPosition < 0) {
+            decimalPosition = digits;
+        }
+        int64_t exponent = 0;
+        bool negativeExponent = false;
+        if (begin != end) {
+            ++begin;
+            negativeExponent = begin != end && *begin == '-';
+            if (begin != end && (*begin == '+' || *begin == '-')) {
+                ++begin;
+            }
+            const int64_t limit = std::numeric_limits<int64_t>::max() / 4;
+            while (begin != end) {
+                const int64_t digit = *begin++ - '0';
+                exponent = exponent <= (limit - digit) / 10 ? exponent * 10 + digit : limit;
+            }
+        }
+        if (negativeExponent) {
+            exponent = -exponent;
+        }
+        return decimalPosition - firstNonzero - 1 + exponent >= 0;
+    }
+
     /// <summary>
     /// Checks integral representability without depending on hosted C++20 utility helpers.
     /// </summary>
@@ -480,5 +791,105 @@ private:
     /// </summary>
     [[noreturn]] static void RaiseOverflow() {
         he_cpp_raise(OverflowException());
+    }
+private:
+    /// <summary>
+    /// Parses a signed 32-bit integer and reports whether a failure came from a well-formed number that does not fit.
+    /// </summary>
+    /// <param name="text">Source text to parse.</param>
+    /// <param name="value">Parsed value when the conversion succeeds; zero otherwise.</param>
+    /// <param name="overflow">Set to true when the text is a valid integer outside the Int32 range.</param>
+    /// <returns>True when parsing succeeds; otherwise false.</returns>
+    static bool TryParseInt32(const HeCppString& text, int32_t& value, bool& overflow) {
+        value = 0;
+        overflow = false;
+        const char* characters = text.data();
+        std::size_t begin = 0;
+        std::size_t end = text.size();
+        if (characters == nullptr) {
+            return false;
+        }
+
+        while (begin < end && IsParseWhitespace(characters[begin])) {
+            ++begin;
+        }
+
+        while (end > begin && IsParseWhitespace(characters[end - 1])) {
+            --end;
+        }
+
+        bool negative = false;
+        if (begin < end && (characters[begin] == '-' || characters[begin] == '+')) {
+            negative = characters[begin] == '-';
+            ++begin;
+        }
+
+        if (begin == end) {
+            return false;
+        }
+
+        const uint32_t limit = negative ? 2147483648u : 2147483647u;
+        uint32_t magnitude = 0;
+        bool tooLarge = false;
+        for (std::size_t index = begin; index < end; ++index) {
+            const char character = characters[index];
+            if (character < '0' || character > '9') {
+                return false;
+            }
+
+            const uint32_t digit = static_cast<uint32_t>(character - '0');
+            if (tooLarge || magnitude > (limit - digit) / 10u) {
+                tooLarge = true;
+                continue;
+            }
+
+            magnitude = magnitude * 10u + digit;
+        }
+
+        if (tooLarge) {
+            overflow = true;
+            return false;
+        }
+
+        value = negative
+            ? (magnitude == 2147483648u ? std::numeric_limits<int32_t>::lowest() : -static_cast<int32_t>(magnitude))
+            : static_cast<int32_t>(magnitude);
+        return true;
+    }
+
+    /// <summary>
+    /// Determines whether a character is whitespace that managed number parsing trims from both ends.
+    /// </summary>
+    /// <param name="character">Character to inspect.</param>
+    /// <returns>True for space, tab, line feed, vertical tab, form feed or carriage return.</returns>
+    static bool IsParseWhitespace(char character) {
+        return character == ' ' || (character >= '\t' && character <= '\r');
+    }
+
+    /// <summary>
+    /// Compares a character range with a lowercase ASCII symbol while ignoring case.
+    /// </summary>
+    /// <param name="characters">Start of the range to compare.</param>
+    /// <param name="length">Number of characters in the range.</param>
+    /// <param name="symbol">Lowercase ASCII symbol expected in full.</param>
+    /// <returns>True when the range spells the symbol exactly; otherwise false.</returns>
+    static bool MatchesIgnoringCase(const char* characters, std::size_t length, const char* symbol) {
+        std::size_t index = 0;
+        for (; symbol[index] != '\0'; ++index) {
+            if (index >= length) {
+                return false;
+            }
+
+            char character = characters[index];
+            if (character >= 'A' && character <= 'Z') {
+                character = static_cast<char>(character - 'A' + 'a');
+            }
+
+            if (character != symbol[index]) {
+                return false;
+            }
+        }
+
+        return index == length;
     }
 };

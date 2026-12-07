@@ -236,6 +236,8 @@ public:
         return Message.c_str();
     }
 #endif
+    /// <summary>Exposes the selected native message through the managed Exception.Message accessor.</summary>
+    HeCppString get_Message() const { return HeCppString(what()); }
 };
 
 /// <summary>
@@ -586,6 +588,19 @@ public:
     }
 };
 
+/// <summary>Represents malformed data rejected before a generated operation can consume it.</summary>
+class InvalidDataException : public Exception {
+public:
+    /// <summary>Initializes the canonical malformed-data failure.</summary>
+    InvalidDataException() : Exception("Invalid data.") {}
+    /// <summary>Retains a literal diagnostic under the selected exception message policy.</summary>
+    explicit InvalidDataException(const char* message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "Invalid data.")) {}
+    /// <summary>Retains a managed diagnostic under the selected exception message policy.</summary>
+    explicit InvalidDataException(const HeCppString& message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "Invalid data.")) {}
+};
+
 /// <summary>
 /// Represents a missing file requested by a generated operation.
 /// </summary>
@@ -678,6 +693,25 @@ public:
     /// </summary>
     explicit NotSupportedException(const HeCppString& message)
         : Exception(he_cpp_exception_detail::SelectMessage(message, "Specified method is not supported.")) {
+    }
+};
+
+/// <summary>Represents text that does not match the format a managed parse method requires.</summary>
+class FormatException : public Exception {
+public:
+    /// <summary>Initializes the exception with its canonical message.</summary>
+    FormatException()
+        : Exception("One of the identified items was in an invalid format.") {
+    }
+
+    /// <summary>Initializes the exception from a literal message.</summary>
+    explicit FormatException(const char* message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "One of the identified items was in an invalid format.")) {
+    }
+
+    /// <summary>Initializes the exception from a managed string message.</summary>
+    explicit FormatException(const HeCppString& message)
+        : Exception(he_cpp_exception_detail::SelectMessage(message, "One of the identified items was in an invalid format.")) {
     }
 };
 

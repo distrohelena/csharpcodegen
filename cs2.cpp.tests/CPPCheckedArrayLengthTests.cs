@@ -75,7 +75,7 @@ public class CPPCheckedArrayLengthTests {
                 CheckedArrayFixture::Calls = 0; CheckedArrayFixture::Order = 0;
                 bool overflow = false;
                 try { auto* invalid = CheckedArrayFixture::CreateOverflow(std::numeric_limits<int32_t>::max()); delete invalid; }
-                catch (const OverflowException&) { overflow = true; }
+                catch (const OverflowException* exception) { overflow = true; delete exception; }
                 assert(overflow && CheckedArrayFixture::Calls == 1 && CheckedArrayFixture::Order == 2);
             }
             """);

@@ -20,6 +20,10 @@ class FileStream : public Stream {
 private:
 #if HE_CPP_USE_HOSTED_FILE_SYSTEM
     std::FILE* file;
+    /// <summary>Tracks the stdio cursor after a sequential read so scalar deserialization retains native buffering.</summary>
+    size_t ReadPosition=0;
+    /// <summary>Allows skipping a seek only while the last stdio operation was a read at the requested logical position.</summary>
+    bool HasReadPosition=false;
 #else
     void* file;
 #endif
@@ -44,6 +48,10 @@ public:
     FileStream(const HeCppString& path, FileMode mode);
     FileStream(const HeCppString& path, FileMode mode, FileAccess access, FileShare share);
     ~FileStream() override;
+
+    /// <summary>Keeps managed-array and span overloads visible beside the raw backend overrides.</summary>
+    using Stream::Read;
+    using Stream::Write;
 
     size_t Read(uint8_t* buffer, size_t offset, size_t count) override;
     void Write(const uint8_t* buffer, size_t offset, size_t count) override;

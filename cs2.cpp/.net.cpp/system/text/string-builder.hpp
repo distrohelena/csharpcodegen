@@ -13,6 +13,20 @@
 class StringBuilder {
     HeCppString buffer = "";
 
+    /// <summary>Finds a bounded suffix that includes every byte an appended UTF8/WTF8 fragment can join.</summary>
+    size_t AppendBoundary() const {
+        size_t offset = buffer.size() > 6 ? buffer.size() - 6 : 0;
+        while (offset < buffer.size() && (static_cast<unsigned char>(buffer[offset]) & 0xc0) == 0x80) { ++offset; }
+        return offset;
+    }
+
+    /// <summary>Counts UTF16 units only in the changed suffix, preserving malformed-byte and surrogate semantics.</summary>
+    int32_t SuffixLength(size_t offset) const {
+        int32_t length = 0;
+        while (offset < buffer.size()) { length += HeCppUnicode::Decode(buffer.data(), buffer.size(), offset) > 0xffff ? 2 : 1; }
+        return length;
+    }
+
 public:
     int32_t Length;
 
@@ -67,8 +81,10 @@ public:
 
     /// <summary>Appends a hosted string view without changing its explicit length.</summary>
     StringBuilder& Append(std::string_view value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.append(value.data(), value.size());
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -83,8 +99,10 @@ public:
     template<typename T, std::enable_if_t<std::is_integral_v<T> &&
         !std::is_same_v<T, char> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, int32_t> && !std::is_same_v<T, uint32_t>, int> = 0>
     StringBuilder& Append(T value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.append(String::ToJoinString(value));
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -94,13 +112,17 @@ public:
     /// <param name="value">Character to append.</param>
     /// <returns>The current builder instance.</returns>
     StringBuilder& Append(char16_t value) {
-        buffer += value; Length = he_cpp_string_length(buffer); return *this;
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
+        buffer += value; Length += SuffixLength(boundary) - previousLength; return *this;
     }
 
     /// <summary>Preserves native single-byte append callers while managed characters use char16_t.</summary>
     StringBuilder& Append(char value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.push_back(value);
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -110,17 +132,21 @@ public:
     /// <param name="value">String content to append.</param>
     /// <returns>The current builder instance.</returns>
     StringBuilder& Append(const HeCppString& value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer += value;
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
     /// <summary>Appends a nullable native character sequence and updates the managed length.</summary>
     StringBuilder& Append(const char* value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         if (value != nullptr) {
             buffer += value;
         }
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -130,8 +156,10 @@ public:
     /// <param name="value">Integer value to append.</param>
     /// <returns>The current builder instance.</returns>
     StringBuilder& Append(int32_t value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.append(String::ToJoinString(value));
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -141,8 +169,10 @@ public:
     /// <param name="value">Unsigned integer value to append.</param>
     /// <returns>The current builder instance.</returns>
     StringBuilder& Append(uint32_t value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.append(String::ToJoinString(value));
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -151,8 +181,10 @@ public:
     /// </summary>
     /// <returns>The current builder instance.</returns>
     StringBuilder& AppendLine() {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer.push_back('\n');
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
@@ -162,19 +194,23 @@ public:
     /// <param name="value">String content to append before the newline.</param>
     /// <returns>The current builder instance.</returns>
     StringBuilder& AppendLine(const HeCppString& value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         buffer += value;
         buffer.push_back('\n');
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 
     /// <summary>Appends a nullable native character sequence followed by a newline.</summary>
     StringBuilder& AppendLine(const char* value) {
+        const size_t boundary = AppendBoundary();
+        const int32_t previousLength = SuffixLength(boundary);
         if (value != nullptr) {
             buffer += value;
         }
         buffer.push_back('\n');
-        Length = he_cpp_string_length(buffer);
+        Length += SuffixLength(boundary) - previousLength;
         return *this;
     }
 

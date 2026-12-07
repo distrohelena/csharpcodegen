@@ -85,8 +85,8 @@ public:
         Require(he_cpp_string_from_utf16(&sliced, 4, 0) == "", "The empty slice at array.Length is valid.");
         Require(String::LastIndexOf("", u'b', 12, -1) == -1, "Empty char LastIndexOf must return before range validation like .NET9.");
 #if HE_CPP_USE_EXCEPTIONS
-        bool negativeCount = false; try { he_cpp_string_repeat(u'a', -1); } catch (const ArgumentOutOfRangeException&) { negativeCount = true; } Require(negativeCount, "Negative repeat count was converted to a huge size_t allocation.");
-        bool absentSlice = false; try { he_cpp_string_from_utf16(static_cast<Array<char16_t>*>(nullptr), 0, 0); } catch (const ArgumentNullException&) { absentSlice = true; } Require(absentSlice, "Sliced null array must throw even with zero bounds.");
+        bool negativeCount = false; try { he_cpp_string_repeat(u'a', -1); } catch (const ArgumentOutOfRangeException* exception) { negativeCount = true; delete exception; } Require(negativeCount, "Negative repeat count was converted to a huge size_t allocation.");
+        bool absentSlice = false; try { he_cpp_string_from_utf16(static_cast<Array<char16_t>*>(nullptr), 0, 0); } catch (const ArgumentNullException* exception) { absentSlice = true; delete exception; } Require(absentSlice, "Sliced null array must throw even with zero bounds.");
         bool charEnd = false; try { String::LastIndexOf("abc", u'a', 3); } catch (const std::exception&) { charEnd = true; } Require(charEnd, "Char LastIndexOf incorrectly accepted String's virtual end position.");
 #endif
         const uint8_t invalid[][4] = {{0xed,0xa0,0x80,0},{0xe2,0x82,0,0},{0xf0,0x80,0x80,0x80},{0xc3,0x28,0,0},{0xf4,0x90,0x80,0x80}};
@@ -104,7 +104,8 @@ public:
 /// <summary>Runs the real runtime contract without initializing an engine or native UI.</summary>
 int main() {
 #if HE_CPP_USE_EXCEPTIONS
-    try { ManagedUnicodeTests::Run(); return 0; } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
+    try { ManagedUnicodeTests::Run(); return 0; } catch (const Exception* error) { std::fprintf(stderr, "%s\n", error->what()); delete error; return 1; }
+    catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
 #else
     ManagedUnicodeTests::Run(); return 0;
 #endif

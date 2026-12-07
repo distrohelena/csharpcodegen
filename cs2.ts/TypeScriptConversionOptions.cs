@@ -39,9 +39,6 @@ namespace cs2.ts {
         /// <summary>Optional closed-world reachability result shared by the output modules. Null emits the full program.</summary>
         public TypeScriptReachability Reachability { get; set; }
 
-        /// <summary>Assemblies analyzed for binding whose declarations are supplied by another output module.</summary>
-        public HashSet<string> ExternalAssemblies { get; set; } = new(StringComparer.Ordinal);
-
         /// <summary>
         /// Extra runtime requirements a driver supplies on top of the built-in catalog. Each maps a C#
         /// type name to a hand-written runtime module so the emitter IMPORTS it (as a native class)
@@ -52,6 +49,15 @@ namespace cs2.ts {
         public List<TypeScriptRuntimeRequirementDefinition> AdditionalRuntimeRequirements { get; set; } = new();
 
         /// <summary>
+        /// Names of referenced assemblies whose types another generated module already provides. Their sources
+        /// are still read and analysed with the rest of the program, so calls into them keep their member
+        /// names, overloads and async-ness; only their declarations are left out of this module's output, for
+        /// the driver to import from the module that emits them. Empty by default: every type of the project
+        /// and of its project references is emitted.
+        /// </summary>
+        public HashSet<string> ExternalAssemblies { get; set; } = new(System.StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
         /// Creates a shallow copy so that callers can tweak options without mutating shared instances.
         /// </summary>
         /// <returns>A copy of the current options instance.</returns>
@@ -59,12 +65,12 @@ namespace cs2.ts {
             return new TypeScriptConversionOptions {
                 Reflection = Reflection.Clone(),
                 Reachability = Reachability,
-                ExternalAssemblies = new HashSet<string>(ExternalAssemblies, StringComparer.Ordinal),
                 AdditionalPreprocessorSymbols = new List<string>(AdditionalPreprocessorSymbols),
                 RuntimeImportPath = RuntimeImportPath,
                 IncludeProjectDefinedPreprocessorSymbols = IncludeProjectDefinedPreprocessorSymbols,
                 EmitStrictTsConfig = EmitStrictTsConfig,
-                AdditionalRuntimeRequirements = new List<TypeScriptRuntimeRequirementDefinition>(AdditionalRuntimeRequirements)
+                AdditionalRuntimeRequirements = new List<TypeScriptRuntimeRequirementDefinition>(AdditionalRuntimeRequirements),
+                ExternalAssemblies = new HashSet<string>(ExternalAssemblies, System.StringComparer.OrdinalIgnoreCase)
             };
         }
     }

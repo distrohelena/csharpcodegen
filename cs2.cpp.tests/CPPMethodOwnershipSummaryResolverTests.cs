@@ -9,6 +9,24 @@ namespace cs2.cpp.tests;
 /// Verifies fixed-point ownership summaries for source-visible and contract-annotated methods.
 /// </summary>
 public sealed class CPPMethodOwnershipSummaryResolverTests {
+    /// <summary>Unsupported backend bodies have no successful return that can contradict a retained-borrow contract; normal no-escape implementations still do.</summary>
+    [Fact]
+    public void Resolve_WithThrowOnlyRetainedBorrow_PreservesContractWithoutSuppressingNormalContradictions() {
+        CSharpCompilation compilation = OwnershipRoslynTestHelper.CreateCompilation("""
+            using System;
+            [AttributeUsage(AttributeTargets.Parameter)]
+            public sealed class NativeRetainsBorrowAttribute : Attribute { }
+            public class Backend {
+                public virtual void Unsupported([NativeRetainsBorrow] object texture) { throw new NotSupportedException(); }
+                public virtual void UnsupportedExpression([NativeRetainsBorrow] object texture) => throw new NotSupportedException();
+                public virtual void Incorrect([NativeRetainsBorrow] object unused) { }
+            }
+            """);
+        CPPMethodOwnershipSummaryResolution resolution = new CPPMethodOwnershipSummaryResolver().Resolve([compilation]);
+        var contradiction = Assert.Single(resolution.Diagnostics.Where(diagnostic => diagnostic.Code == "CPPOWN006"));
+        Assert.Contains("unused", contradiction.Message);
+    }
+
     /// <summary>
     /// Ensures an integer comparer implemented on a nested value type never enters native pointer ownership analysis.
     /// </summary>

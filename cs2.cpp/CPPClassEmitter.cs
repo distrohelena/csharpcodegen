@@ -3781,7 +3781,8 @@ namespace cs2.cpp {
                 IsStatic = variable.IsStatic,
                 Semantic = variable.Semantic,
                 SourceLocation = variable.SourceLocation,
-                RawBlock = variable.SetBlock
+                RawBlock = variable.SetterArrowExpression == null ? variable.SetBlock : null,
+                ArrowExpression = variable.SetterArrowExpression
             };
 
             setter.InParameters.Add(new ConversionVariable {
@@ -4632,9 +4633,11 @@ namespace cs2.cpp {
                 string.Equals(typeName, "System.DivideByZeroException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.OverflowException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.EndOfStreamException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.IO.InvalidDataException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.FileNotFoundException", StringComparison.Ordinal) ||
                 string.Equals(typeName, "System.IO.DirectoryNotFoundException", StringComparison.Ordinal) ||
-                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal);
+                string.Equals(typeName, "System.NotSupportedException", StringComparison.Ordinal) ||
+                string.Equals(typeName, "System.FormatException", StringComparison.Ordinal);
         }
     }
 }

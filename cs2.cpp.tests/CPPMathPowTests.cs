@@ -94,7 +94,7 @@ int main() { assert(Math::Sin(0.0) == 0.0); return 0; }
                 assert(MathPowFixture::Checked(2) == 9.0);
                 bool overflow = false;
                 try { MathPowFixture::Checked(std::numeric_limits<int32_t>::max()); }
-                catch (const OverflowException&) { overflow = true; }
+                catch (const OverflowException* exception) { overflow = true; delete exception; }
                 assert(overflow);
                 assert(MathPowFixture::Power(2.0,-34.0) == 1.0/17179869184.0);
                 assert(MathPowFixture::Power(2.0,-24.0) == 1.0/16777216.0);

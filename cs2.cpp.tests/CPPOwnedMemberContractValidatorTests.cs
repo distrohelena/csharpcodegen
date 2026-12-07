@@ -8,6 +8,142 @@ namespace cs2.cpp.tests;
 /// </summary>
 public sealed class CPPOwnedMemberContractValidatorTests {
     /// <summary>
+    /// Accepts an exact static empty-array guard while still requiring cleanup of allocated arrays.
+    /// </summary>
+    /// <param name="guard">Reference comparison whose unequal branch releases the owned array.</param>
+    [Theory]
+    [InlineData("Stored != Array.Empty<object>()")]
+    [InlineData("Array.Empty<object>() != Stored")]
+    [InlineData("!(Stored == Array.Empty<object>())")]
+    public void Validate_WithStaticEmptyArrayGuard_Succeeds(string guard) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember]
+                object[] Stored;
+                public void Replace() {
+                    if ({{guard}}) {
+                        NativeOwnership.DeleteItemsAndRelease(ref Stored);
+                    }
+                    Stored = new object[1];
+                }
+                public void Dispose() {
+                    if ({{guard}}) {
+                        NativeOwnership.DeleteItemsAndRelease(ref Stored);
+                    }
+                }
+            }
+            """);
+
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>
+    /// Keeps rejecting guards that can skip an allocated array instead of proving the static sentinel.
+    /// </summary>
+    /// <param name="guard">Condition that does not prove the skipped array has static storage.</param>
+    [Theory]
+    [InlineData("Stored == Array.Empty<object>()")]
+    [InlineData("Stored != new object[0]")]
+    [InlineData("Stored != Borrowed()")]
+    [InlineData("Stored != FakeArray.Empty<object>()")]
+    [InlineData("Stored.Length != 0")]
+    [InlineData("Stored != Array.Empty<object>() && Enabled")]
+    [InlineData("Other != Array.Empty<object>()")]
+    [InlineData("OtherOwner.Stored != Array.Empty<object>()")]
+    [InlineData("Enabled")]
+    public void Validate_WithUnprovenArrayGuard_ReportsCPPOWN007(string guard) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember]
+                object[] Stored;
+                object[] Other;
+                Consumer OtherOwner;
+                bool Enabled;
+                static object[] Borrowed() => Array.Empty<object>();
+                static class FakeArray {
+                    public static T[] Empty<T>() => new T[0];
+                }
+                public void Dispose() {
+                    if ({{guard}}) {
+                        NativeOwnership.DeleteItemsAndRelease(ref Stored);
+                    }
+                }
+            }
+            """);
+
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>
+    /// Propagates the sentinel fact through finally edges without skipping cleanup for dynamic arrays.
+    /// </summary>
+    [Fact]
+    public void Validate_WithStaticEmptyArrayGuardInFinally_Succeeds() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember]
+                object[] Stored;
+                public void Dispose() {
+                    try {
+                        GC.KeepAlive(this);
+                    } finally {
+                        if (Stored != Array.Empty<object>()) {
+                            NativeOwnership.DeleteItemsAndRelease(ref Stored);
+                        }
+                    }
+                }
+            }
+            """);
+
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>
+    /// Rejects cleanup of another instance even when both receivers refer to the same field declaration.
+    /// </summary>
+    [Fact]
+    public void Validate_WithSentinelGuardAndOtherReceiverCleanup_ReportsCPPOWN007() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember]
+                object[] Stored;
+                Consumer OtherOwner;
+                public void Dispose() {
+                    if (Stored != Array.Empty<object>()) {
+                        NativeOwnership.DeleteItemsAndRelease(ref OtherOwner.Stored);
+                    }
+                }
+            }
+            """);
+
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>
+    /// Preserves explicit cleanup and replacement performed by an external writer on its supplied owner.
+    /// </summary>
+    [Fact]
+    public void Validate_WithExternalWriterCleanupBeforeReplacement_Succeeds() {
+        CPPOwnershipAnalysisResult result = Analyze("""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember]
+                public object[] Stored;
+                public void Dispose() {
+                    NativeOwnership.DeleteItemsAndRelease(ref Stored);
+                }
+            }
+            public static class Writer {
+                public static void Replace(Consumer owner) {
+                    NativeOwnership.DeleteItemsAndRelease(ref owner.Stored);
+                    owner.Stored = new object[1];
+                }
+            }
+            """);
+
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>
     /// Verifies unconditional cleanup after guarded runtime detachment in a nested registration state.
     /// </summary>
     [Fact]
@@ -913,6 +1049,100 @@ public sealed class CPPOwnedMemberContractValidatorTests {
             """);
 
         Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN006");
+    }
+
+    /// <summary>Proves source-defined cleanup helpers using their complete normal-exit control flow.</summary>
+    /// <param name="body">Helper implementation releasing the member on every normal path.</param>
+    [Theory]
+    [InlineData("NativeOwnership.DeleteItemsAndRelease(ref Stored);")]
+    [InlineData("Nested();")]
+    [InlineData("try { GC.KeepAlive(this); } finally { Nested(); }")]
+    public void Validate_WithCleanupHelper_Succeeds(string body) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember] object[] Stored;
+                void Cleanup() { {{body}} }
+                void Nested() { NativeOwnership.DeleteItemsAndRelease(ref Stored); }
+                public void Dispose() { Cleanup(); }
+            }
+            """);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>Rejects conditional, recursive and wrong-receiver helper calls as proof of complete cleanup.</summary>
+    /// <param name="call">Invocation used by Dispose.</param>
+    /// <param name="body">Incomplete cleanup implementation.</param>
+    [Theory]
+    [InlineData("Cleanup();", "if (Enabled) NativeOwnership.DeleteItemsAndRelease(ref Stored);")]
+    [InlineData("Cleanup();", "Cleanup();")]
+    [InlineData("Other.Cleanup();", "NativeOwnership.DeleteItemsAndRelease(ref Stored);")]
+    [InlineData("Cleanup();", "NativeOwnership.DeleteItemsAndRelease(ref Stored); Stored = new object[1];")]
+    public void Validate_WithUnprovenCleanupHelper_ReportsCPPOWN007(string call, string body) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember] object[] Stored;
+                bool Enabled;
+                Consumer Other;
+                void Cleanup() { {{body}} }
+                public void Dispose() { {{call}} }
+            }
+            """);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>Accepts assignments only on edges proving that the same owned storage is null.</summary>
+    /// <param name="declaration">Owned field or automatic property being tracked.</param>
+    /// <param name="body">Guarded assignment whose reachable path is empty.</param>
+    [Theory]
+    [InlineData("object Stored;", "if (Stored != null) { return; } Stored = new object();")]
+    [InlineData("object Stored;", "if (Stored == null) { Stored = new object(); }")]
+    [InlineData("object Stored;", "if (null == Stored) { Stored = new object(); }")]
+    [InlineData("object Stored { get; set; }", "if (Stored == null) { Stored = new object(); }")]
+    [InlineData("object Stored { get; set; }", "if (Stored != null) { return; } Stored = new object();")]
+    public void Validate_WithExactNullGuard_Succeeds(string declaration, string body) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember] {{declaration}}
+                public void Initialize() { {{body}} }
+                public void Dispose() { NativeOwnership.Delete(Stored); Stored = null; }
+            }
+            """);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007");
+    }
+
+    /// <summary>Rejects null guards that do not establish emptiness of the overwritten owned storage.</summary>
+    /// <param name="guard">Wrong receiver, wrong branch or insufficient disjunction.</param>
+    [Theory]
+    [InlineData("Other.Stored == null")]
+    [InlineData("Stored != null")]
+    [InlineData("Stored == null || Enabled")]
+    public void Validate_WithUnprovenNullGuard_ReportsReplacement(string guard) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public sealed class Consumer : IDisposable {
+                [NativeOwnedMember] object Stored;
+                Consumer Other;
+                bool Enabled;
+                public void Replace() { if ({{guard}}) { Stored = new object(); } }
+                public void Dispose() { NativeOwnership.Delete(Stored); Stored = null; }
+            }
+            """);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007" && diagnostic.SourceMemberName == "Replace");
+    }
+
+    /// <summary>Does not treat custom or overridable getters as stable null storage.</summary>
+    /// <param name="declaration">Property whose reads need not agree with its stored ownership.</param>
+    [Theory]
+    [InlineData("object Stored { get { return null; } set { } }")]
+    [InlineData("virtual object Stored { get; set; }")]
+    public void Validate_WithUnstablePropertyNullGuard_ReportsReplacement(string declaration) {
+        CPPOwnershipAnalysisResult result = Analyze($$"""
+            public class Consumer : IDisposable {
+                [NativeOwnedMember] public {{declaration}}
+                public void Replace() { if (Stored == null) { Stored = new object(); } }
+                public void Dispose() { NativeOwnership.Delete(Stored); Stored = null; }
+            }
+            """);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "CPPOWN007" && diagnostic.SourceMemberName == "Replace");
     }
 
     /// <summary>

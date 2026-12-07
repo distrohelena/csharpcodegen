@@ -9,7 +9,7 @@ export class ArgumentNullException extends ArgumentException {
     }
 
     constructor();
-    constructor(paramName: string);
+    constructor(paramName: string | null | undefined);
     constructor(paramName: string, message: string);
     constructor(paramName?: string | null, message?: string | null) {
         const finalMessage = message ?? "Value cannot be null.";
