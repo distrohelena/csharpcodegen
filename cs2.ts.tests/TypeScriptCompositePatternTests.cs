@@ -31,6 +31,21 @@ namespace cs2.ts.tests {
             CompileAndRun(output);
         }
 
+        /// <summary>Numeric relational alternatives evaluate once and retain their logical grouping.</summary>
+        [Fact]
+        public void CharacterRangesSupportConjunctionAndAlternatives() {
+            var sample = RoslynTestHelper.CreateCompilation("class C { bool M(char c) => c is >= 'a' and <= 'z' or '-'; }");
+            var harness = TsProcessorTestHarness.Create();
+            TsProcessorTestHarness.PushClassAndFunction(harness.Context, returnType: VariableUtil.GetVarType("bool"));
+            var lines = new List<string>();
+            harness.Processor.ProcessExpression(sample.Model, harness.Context, RoslynTestHelper.GetMethodByName(sample.Root, "M").ExpressionBody!.Expression, lines);
+            string output = TsProcessorTestHarness.JoinLines(lines);
+            Assert.Contains(" >= ", output);
+            Assert.Contains(" <= ", output);
+            Assert.Contains(" && ", output);
+            Assert.Contains(" || ", output);
+        }
+
         /// <summary>Partial class methods bind against the source file that actually declares their bodies.</summary>
         [Fact]
         public void MethodFromSecondPartialFileUsesItsOwnSemanticModel() {

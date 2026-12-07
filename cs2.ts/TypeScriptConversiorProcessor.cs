@@ -4296,6 +4296,43 @@ namespace cs2.ts {
                 return TryAppendPatternCondition(semantic, context, parenthesizedPattern.Pattern, targetIdentifier, lines, out declaredVariable);
             }
 
+            if (pattern is BinaryPatternSyntax binaryPattern) {
+                lines.Add("(");
+                if (!TryAppendPatternCondition(semantic, context, binaryPattern.Left, targetIdentifier, lines, out string leftBinding)
+                    || leftBinding.Length != 0) {
+                    return false;
+                }
+                lines.Add(binaryPattern.IsKind(SyntaxKind.AndPattern) ? " && " : " || ");
+                if (!TryAppendPatternCondition(semantic, context, binaryPattern.Right, targetIdentifier, lines, out string rightBinding)
+                    || rightBinding.Length != 0) {
+                    return false;
+                }
+                lines.Add(")");
+                return true;
+            }
+
+            if (pattern is RelationalPatternSyntax relational) {
+                // A bound, non-nullable scalar needs no runtime narrowing. Other inputs require
+                // the CLR's unboxing rules before comparison; leave those patterns unsupported.
+                ITypeSymbol input = semantic.GetTypeInfo(relational).Type;
+                bool nullable = input is INamedTypeSymbol named && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                if (nullable) {
+                    input = ((INamedTypeSymbol)input).TypeArguments[0];
+                    lines.Add("(" + targetIdentifier + " != null && ");
+                }
+                if (input == null || !input.IsValueType || input.SpecialType == SpecialType.None) {
+                    return false;
+                }
+                lines.Add(targetIdentifier + " " + relational.OperatorToken.Text + " ");
+                int depth = context.DepthClass;
+                ProcessExpression(semantic, context, relational.Expression, lines);
+                context.PopClass(depth);
+                if (nullable) {
+                    lines.Add(")");
+                }
+                return true;
+            }
+
             if (pattern is ConstantPatternSyntax constantPattern) {
                 ISymbol constantSymbol = semantic.GetSymbolInfo(constantPattern.Expression).Symbol;
                 if (constantSymbol is INamedTypeSymbol constantType) {
