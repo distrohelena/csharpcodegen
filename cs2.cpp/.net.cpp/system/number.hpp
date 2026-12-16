@@ -158,8 +158,14 @@ public:
         }
 
         buffer[length] = '\0';
+#if defined(__STDC_HOSTED__) && !__STDC_HOSTED__
+        // The PS1 SDK has no strtod. Keep invalid input handling above and report a missing
+        // conversion facility for valid decimal text, as in the invariant overload.
+        return he_cpp_raise_value<bool>(NotSupportedException("Decimal parsing requires hosted character conversion."));
+#else
         value = std::strtod(buffer, nullptr);
         return true;
+#endif
     }
 
     /// <summary>

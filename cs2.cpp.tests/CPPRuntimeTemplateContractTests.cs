@@ -398,6 +398,22 @@ public sealed class CPPRuntimeTemplateContractTests {
     }
 
     /// <summary>
+    /// Keeps decimal parsing available on hosted targets while excluding strtod from the freestanding PS1 SDK.
+    /// </summary>
+    [Fact]
+    public void RuntimeTemplates_decimal_parsing_guards_hosted_conversion() {
+        string path = Path.Combine(ResolveRepositoryRootPath(), "cs2.cpp", ".net.cpp", "system", "number.hpp");
+        string source = File.ReadAllText(path).ReplaceLineEndings("\n");
+        int guard = source.IndexOf("#if defined(__STDC_HOSTED__) && !__STDC_HOSTED__", StringComparison.Ordinal);
+        Assert.True(guard >= 0);
+        int hosted = source.IndexOf("#else", guard, StringComparison.Ordinal);
+        Assert.True(hosted > guard);
+        Assert.Contains("return he_cpp_raise_value<bool>(NotSupportedException(", source[guard..hosted], StringComparison.Ordinal);
+        Assert.DoesNotContain("std::strtod", source[..hosted], StringComparison.Ordinal);
+        Assert.Contains("#else\n        value = std::strtod(buffer, nullptr);\n        return true;\n#endif", source[hosted..], StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Verifies checked addition accepts C++ ABI aliases and integer literals that represent the same managed integral type without template-deduction failure.
     /// </summary>
     [Fact]
