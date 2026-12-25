@@ -36,6 +36,15 @@ namespace cs2.ts.tests {
             Assert.Equal(expected, EmitExpression($"class C {{ double M() => {expression}; }}"));
         }
 
+        /// <summary>Target-typed object creation and floating-point guards in a clock constructor have executable JavaScript spellings.</summary>
+        [Theory]
+        [InlineData("class C { object M() => new(); }", "new Object()")]
+        [InlineData("class C { bool M(double value) => double.IsNaN(value); }", "Number.isNaN(value)")]
+        [InlineData("class C { bool M(double value) => double.IsInfinity(value); }", "(Math.abs(value) === Infinity)")]
+        public void ClockConstructorPrimitivesExecute(string source, string expected) {
+            Assert.Equal(expected, EmitExpression(source));
+        }
+
         [Fact]
         public void MathAbsUsesJavaScriptCasing() {
             const string source = "class C { double M(double value) => Math.Abs(value); }";

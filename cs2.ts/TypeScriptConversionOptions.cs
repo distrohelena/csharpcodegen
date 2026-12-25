@@ -36,6 +36,9 @@ namespace cs2.ts {
         /// </summary>
         public bool EmitStrictTsConfig { get; set; }
 
+        /// <summary>Optional closed-world reachability result shared by the output modules. Null emits the full program.</summary>
+        public TypeScriptReachability Reachability { get; set; }
+
         /// <summary>
         /// Extra runtime requirements a driver supplies on top of the built-in catalog. Each maps a C#
         /// type name to a hand-written runtime module so the emitter IMPORTS it (as a native class)
@@ -61,6 +64,7 @@ namespace cs2.ts {
         public TypeScriptConversionOptions Clone() {
             return new TypeScriptConversionOptions {
                 Reflection = Reflection.Clone(),
+                Reachability = Reachability,
                 AdditionalPreprocessorSymbols = new List<string>(AdditionalPreprocessorSymbols),
                 RuntimeImportPath = RuntimeImportPath,
                 IncludeProjectDefinedPreprocessorSymbols = IncludeProjectDefinedPreprocessorSymbols,

@@ -815,11 +815,11 @@ namespace cs2.cpp {
         }
 
         /// <summary>
-        /// Enumerates member-owner types, constructed method arguments and polymorphic cast operand types so standalone implementation files contain complete types required by member access, template instantiation and native casts.
+        /// Enumerates member-owner types, constructed method arguments and polymorphic cast dependencies so standalone implementation files contain complete types required by member access, template instantiation and native casts.
         /// </summary>
         /// <param name="function">Function whose body syntax should be scanned.</param>
         /// <param name="semantic">Semantic model used to resolve referenced symbols.</param>
-        /// <returns>Sequence of member-owner, constructed method argument and original cast-operand type symbols required by the function body.</returns>
+        /// <returns>Member owners, method arguments, cast sources and reference targets of type tests and safe casts.</returns>
         static IEnumerable<ITypeSymbol> EnumerateFunctionBodyReferencedTypeSymbols(ConversionFunction function, SemanticModel semantic) {
             if (function == null || semantic == null) {
                 yield break;
@@ -832,6 +832,13 @@ namespace cs2.cpp {
                         ITypeSymbol sourceTypeSymbol = semantic.GetTypeInfo(castOperand).Type;
                         if (sourceTypeSymbol != null) {
                             yield return sourceTypeSymbol;
+                        }
+
+                        // Native casts also require a complete target from separately converted assemblies.
+                        if (expressionSyntax is BinaryExpressionSyntax binary &&
+                            semantic.GetTypeInfo(binary.Right).Type is INamedTypeSymbol targetType &&
+                            targetType.IsReferenceType) {
+                            yield return targetType;
                         }
                     }
                     SymbolInfo symbolInfo = semantic.GetSymbolInfo(expressionSyntax);

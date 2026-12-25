@@ -189,6 +189,19 @@ namespace cs2.ts {
                    .AddStage(new ProgramSortingStage());
         }
 
+        /// <summary>Applies a shared symbol closure to subsequent writes. Passing null restores full emission.</summary>
+        public void SetReachability(TypeScriptReachability plan) {
+            conversionOptions.Reachability = plan;
+        }
+
+        /// <summary>Builds one symbol closure across the loaded TypeScript project and its analyzed project references.</summary>
+        public TypeScriptReachability AnalyzeReachability(IReadOnlyDictionary<string,string> entryPoints) {
+            var models = program.Classes.Where(type => !type.IsNative && type.Semantic != null)
+                .SelectMany(type => type.Functions.Select(fn => fn.Semantic).Concat(type.Variables.Select(field => field.Semantic)).Append(type.Semantic))
+                .Where(model => model != null).DistinctBy(model => model.SyntaxTree);
+            return TypeScriptReachability.Analyze(models, entryPoints);
+        }
+
         /// <summary>
         /// Writes the generated TypeScript file and copies runtime helpers into the configured runtime import folder.
         /// </summary>

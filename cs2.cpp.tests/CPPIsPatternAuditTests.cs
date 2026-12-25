@@ -7,6 +7,28 @@ namespace cs2.cpp.tests {
     /// </summary>
     public class CPPIsPatternAuditTests {
         /// <summary>
+        /// The cast target needs its header even when it appears only in a method body.
+        /// </summary>
+        /// <param name="expression">A type test or safe cast with no declaration pattern.</param>
+        [Theory]
+        [InlineData("component is RoundedRectComponent")]
+        [InlineData("(component as RoundedRectComponent) != null")]
+        public void WriteOutput_WithBodyOnlyCastTarget_IncludesConcreteHeader(string expression) {
+            string source = $$"""
+                public class Component { }
+                public class RoundedRectComponent : Component { }
+                public class HarnessSceneComponent {
+                    public bool Matches(Component component) => {{expression}};
+                }
+                """;
+
+            ConversionOutput output = RunConversion(source);
+            string generatedSource = File.ReadAllText(Path.Combine(output.OutputPath, "HarnessSceneComponent.cpp"));
+            Assert.Contains("he_cpp_try_cast<RoundedRectComponent>(component)", generatedSource);
+            Assert.Contains("#include \"RoundedRectComponent.hpp\"", generatedSource);
+        }
+
+        /// <summary>
         /// Ensures a declaration-pattern guard introduces a typed temporary through the runtime cast helper.
         /// </summary>
         [Fact]

@@ -26,6 +26,10 @@ EXCLUDE_PATTERNS = *.*pp_* *.bak";
         File.WriteAllText(Path.Combine(outputDir, "doxygen.config"), config);
     }
 
+    /// <summary>
+    /// Runs Doxygen and drains diagnostics alongside stdout so warnings cannot fill a pipe
+    /// and stall generation while the caller waits for the end of stdout.
+    /// </summary>
     public static void RunDoxygen(string configPath) {
         string doxygenPath = ResolveDoxygenPath();
         using var process = new Process {
@@ -43,9 +47,11 @@ EXCLUDE_PATTERNS = *.*pp_* *.bak";
             throw new Exception($"Failed to start Doxygen at '{doxygenPath}'.");
         }
 
-        string output = process.StandardOutput.ReadToEnd();
-        string error = process.StandardError.ReadToEnd();
+        Task<string> outputRead = process.StandardOutput.ReadToEndAsync();
+        Task<string> errorRead = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        string output = outputRead.GetAwaiter().GetResult();
+        string error = errorRead.GetAwaiter().GetResult();
 
         if (!string.IsNullOrWhiteSpace(output)) {
             Console.WriteLine(output);
