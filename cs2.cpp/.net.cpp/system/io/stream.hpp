@@ -47,6 +47,8 @@ public:
     virtual bool CanRead() const = 0;
     virtual bool CanWrite() const = 0;
     virtual bool CanSeek() const = 0;
+    /// <summary>Exposes the managed CanSeek getter through the existing virtual capability without adding a virtual slot.</summary>
+    bool get_CanSeek() const { return CanSeek(); }
     virtual size_t Length() const = 0;
     virtual size_t Position() const = 0;
     virtual void SetPosition(size_t value) = 0;
